@@ -1609,7 +1609,8 @@ const MeasureChord* Score::getChord (int part, int measure, int index) const
 
 bool Score::canDivide (int division) const noexcept
 {
-    return division == 1 || (division == 2 && beatsPerMeasure % 2 == 0) || (division == 3 && beatsPerMeasure == 3);
+    return division == 1 || (division == 2 && beatsPerMeasure % 2 == 0) || (division == 3 && beatsPerMeasure == 3)
+        || (division == 4 && beatsPerMeasure == 4);
 }
 
 int Score::getDivision (const MeasureChord& chord) const noexcept
@@ -1712,6 +1713,7 @@ int Score::putChord (int part, int firstMeasure, const MeasureChord& chord, int 
         target.chord->tiedToNext = tied && i + 1 < count;
         target.secondChord.reset();
         target.thirdChord.reset();
+        target.fourthChord.reset();
         tidyChord (target);
     }
 
@@ -2270,6 +2272,7 @@ void Score::copyChords (int fromPart, int toPart)
         measure.chord = from.measures[m].chord;
         measure.secondChord = from.measures[m].secondChord;
         measure.thirdChord = from.measures[m].thirdChord;
+        measure.fourthChord = from.measures[m].fourthChord;
 
         // Notes set by hand were for the other part's alternate staff.
         for (auto* chord : measure.getChords())
@@ -2285,10 +2288,10 @@ void Score::copyChords (int fromPart, int toPart)
 
 void Score::tidyChord (Measure& measure, int reshuffleIndex)
 {
-    // A chord lasting half or a third of the measure has others after it, each on its own
-    // staff, and a later one has a first, with rests if it has nothing else.
+    // A chord lasting half, a third or a quarter of the measure has others after it, each on
+    // its own staff, and a later one has a first, with rests if it has nothing else.
     if (! measure.chord.has_value())
-        for (auto* later : { &measure.secondChord, &measure.thirdChord })
+        for (auto* later : { &measure.secondChord, &measure.thirdChord, &measure.fourthChord })
             if (later->has_value() && ! measure.chord.has_value())
                 measure.chord = MeasureChord { {}, {}, (*later)->style, {}, {} };
 
@@ -2415,7 +2418,8 @@ namespace
     // 26: everything by 64th note, rather than by 32nd, so notes can be 64ths
     // 28: chords lasting half a measure, two to a measure
     // 29: chords lasting a third of a 3/4 measure, three to a measure
-    constexpr int formatVersion = 29;
+    // 30: chords lasting a quarter of a 4/4 measure, four to a measure
+    constexpr int formatVersion = 30;
 
     juce::var notesToJSON (const std::vector<music::KeyboardNote>& notes)
     {
@@ -2915,12 +2919,16 @@ juce::var Score::toJSON (bool withPartIds) const
         if (measure.chord.has_value())
             measureObject->setProperty ("chord", chordToJSON (*measure.chord));
 
-        // The second half's or third's, from version 28, and the last third's, from version 29
+        // The second half's or third's, from version 28, the last third's, from version 29, and
+        // the last quarter's, from version 30
         if (measure.secondChord.has_value())
             measureObject->setProperty ("secondChord", chordToJSON (*measure.secondChord));
 
         if (measure.thirdChord.has_value())
             measureObject->setProperty ("thirdChord", chordToJSON (*measure.thirdChord));
+
+        if (measure.fourthChord.has_value())
+            measureObject->setProperty ("fourthChord", chordToJSON (*measure.fourthChord));
 
         return juce::var (measureObject);
     };
@@ -3194,6 +3202,9 @@ juce::Result Score::loadJSON (const juce::var& json)
 
             if (const auto& c = item.getProperty ("thirdChord", {}); c.isObject() && measure.chord.has_value())
                 measure.thirdChord = readChord (c);
+
+            if (const auto& c = item.getProperty ("fourthChord", {}); c.isObject() && measure.chord.has_value())
+                measure.fourthChord = readChord (c);
 
             loaded.push_back (std::move (measure));
         }

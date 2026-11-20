@@ -13,7 +13,7 @@ namespace
     constexpr int buttonHeight = 28;
 
     // The chord length box's items
-    constexpr int halfMeasureId = 1, oneMeasureId = 2, twoMeasuresId = 3, thirdMeasureId = 4;
+    constexpr int halfMeasureId = 1, oneMeasureId = 2, twoMeasuresId = 3, thirdMeasureId = 4, quarterMeasureId = 5;
 
     const auto& noteLengths = getChordNoteLengths();
 
@@ -259,8 +259,7 @@ ChordEditor::~ChordEditor()
 juce::String ChordEditor::getTitle() const
 {
     const auto numChords = measure < score.getNumMeasures() ? score.getNumChords (part, measure) : 1;
-    const auto partName = numChords == 2 ? (chordIndex == 0 ? "First half" : "Second half")
-                                         : chordIndex == 0 ? "First third" : chordIndex == 1 ? "Second third" : "Last third";
+    const auto partName = Score::getChordPartName (chordIndex, numChords).replaceSection (0, 1, Score::getChordPartName (chordIndex, numChords).substring (0, 1).toUpperCase());
 
     return "Chord" + controls::fromUTF8 (" \xc2\xb7 Instrument ") + juce::String (part + 1)
          + controls::fromUTF8 (" \xc2\xb7 Measure ") + juce::String (measure + 1)
@@ -337,7 +336,7 @@ void ChordEditor::chooseChordLength (int itemId)
 {
     const auto change = [itemId] (MeasureChord& c)
     {
-        c.style.division = itemId == halfMeasureId ? 2 : itemId == thirdMeasureId ? 3 : 1;
+        c.style.division = itemId == halfMeasureId ? 2 : itemId == thirdMeasureId ? 3 : itemId == quarterMeasureId ? 4 : 1;
         c.style.measures = itemId == twoMeasuresId ? 2 : 1;
 
         // Lasting two measures, it's held over both.
@@ -506,20 +505,24 @@ void ChordEditor::update()
     if (score.canDivide (3))
         chordLengthBox.addItem ("Third of a measure", thirdMeasureId);
 
+    if (score.canDivide (4))
+        chordLengthBox.addItem ("Quarter measure", quarterMeasureId);
+
     chordLengthBox.addItem ("One measure", oneMeasureId);
     chordLengthBox.addItem ("Two measures", twoMeasuresId);
     chordLengthBox.setItemEnabled (halfMeasureId, ! style.rhythm.has_value());
     chordLengthBox.setItemEnabled (thirdMeasureId, ! style.rhythm.has_value());
+    chordLengthBox.setItemEnabled (quarterMeasureId, ! style.rhythm.has_value());
     chordLengthBox.setItemEnabled (twoMeasuresId, ! melodic && ! style.rhythm.has_value());
-    chordLengthBox.setSelectedId (division == 2 ? halfMeasureId : division == 3 ? thirdMeasureId : style.measures > 1 ? twoMeasuresId : oneMeasureId,
+    chordLengthBox.setSelectedId (division == 2 ? halfMeasureId : division == 3 ? thirdMeasureId : division == 4 ? quarterMeasureId : style.measures > 1 ? twoMeasuresId : oneMeasureId,
                                   juce::dontSendNotification);
     chordLengthBox.setEnabled (! style.rhythm.has_value());
+    const auto parts = juce::String (score.canDivide (3) ? "a third of a measure, leaving the rest for two more chords"
+                                     : score.canDivide (4) ? "half or a quarter of a measure, leaving the rest for more chords"
+                                                           : "half a measure, leaving the other half for another chord");
     chordLengthBox.setTooltip (style.rhythm.has_value() ? "The rhythm says how many measures the chord lasts. Choose No Rhythm to choose a length."
-                               : melodic ? juce::String ("How long the chord lasts: ") + (score.canDivide (3) ? "a third of a measure, leaving the rest for two more chords, or one. "
-                                                                                                             : "half a measure, leaving the other half for another chord, or one. ")
-                                           + "Only block and rolled chords last two."
-                                         : juce::String ("How long the chord lasts: ") + (score.canDivide (3) ? "a third of a measure, leaving the rest for two more chords, one, or two"
-                                                                                                             : "half a measure, leaving the other half for another chord, one, or two"));
+                               : melodic ? "How long the chord lasts: " + parts + ", or one. Only block and rolled chords last two."
+                                         : "How long the chord lasts: " + parts + ", one, or two");
 
     // The length the notes are, chosen or as the chord type makes them, with only lengths that
     // fit in the chord to choose from: whole notes in a 4/4 measure, half notes in half of it,

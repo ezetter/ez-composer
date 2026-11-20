@@ -289,7 +289,8 @@ struct ChordStyle
 
     /** How many chords share the chord's measure, as chosen with its length in the chord window:
         1 for a chord lasting a measure or two, 2 for one lasting half a measure, in 2/4 or 4/4,
-        and 3 for one lasting a third of a 3/4 measure. Each has its own numeral, chord type,
+        3 for one lasting a third of a 3/4 measure, and 4 for one lasting a quarter of a 4/4
+        measure. Each has its own numeral, chord type,
         note length and staff. Such a chord isn't written in a rhythm. In a time signature they
         don't fit, the measure shows its first chord, lasting the measure, and the others are kept
         for when they fit again.
@@ -363,7 +364,17 @@ class Score : public juce::ChangeBroadcaster
 {
 public:
     static constexpr int maxBeatsPerMeasure = 4;
-    static constexpr int maxChordsPerMeasure = 3;      // thirds of a 3/4 measure
+    static constexpr int maxChordsPerMeasure = 4;      // quarters of a 4/4 measure
+
+    /** What one of a measure's chords is called, by where it is among so many: "first half",
+        "second third", "last quarter"...
+    */
+    static juce::String getChordPartName (int index, int numChords)
+    {
+        const auto ordinal = index == 0 ? "first" : numChords > 2 && index == numChords - 1 ? "last" : index == 1 ? "second" : "third";
+        const auto fraction = numChords == 2 ? "half" : numChords == 3 ? "third" : "quarter";
+        return juce::String (ordinal) + " " + fraction;
+    }
 
     /** Notes start on 64th notes: on a beat, or a number of 64ths through one. Positions and
         lengths are counted in these slots, a 64th each.
@@ -974,16 +985,17 @@ private:
         std::array<juce::uint8, maxSlotsPerMeasure> pedalMarks {};                 // at each 64th: pedalUp, then pedalDown, or neither
         std::optional<MeasureChord> chord;          // the measure's, or its first half's or third's
         std::optional<MeasureChord> secondChord;    // the second half's or third's, when the first lasts half or a third of the measure
-        std::optional<MeasureChord> thirdChord;     // the last third's, when the first lasts a third
+        std::optional<MeasureChord> thirdChord;     // the last third's, or the third quarter's
+        std::optional<MeasureChord> fourthChord;    // the last quarter's, when the first lasts a quarter
 
         static constexpr int maxChords = maxChordsPerMeasure;
 
-        std::optional<MeasureChord>& getChord (int index) noexcept { return index == 2 ? thirdChord : index == 1 ? secondChord : chord; }
-        const std::optional<MeasureChord>& getChord (int index) const noexcept { return index == 2 ? thirdChord : index == 1 ? secondChord : chord; }
+        std::optional<MeasureChord>& getChord (int index) noexcept { return *getChords()[(size_t) juce::jlimit (0, maxChords - 1, index)]; }
+        const std::optional<MeasureChord>& getChord (int index) const noexcept { return *getChords()[(size_t) juce::jlimit (0, maxChords - 1, index)]; }
 
         /** All three, in order, whether they're there or not */
-        std::array<std::optional<MeasureChord>*, maxChords> getChords() noexcept { return { &chord, &secondChord, &thirdChord }; }
-        std::array<const std::optional<MeasureChord>*, maxChords> getChords() const noexcept { return { &chord, &secondChord, &thirdChord }; }
+        std::array<std::optional<MeasureChord>*, maxChords> getChords() noexcept { return { &chord, &secondChord, &thirdChord, &fourthChord }; }
+        std::array<const std::optional<MeasureChord>*, maxChords> getChords() const noexcept { return { &chord, &secondChord, &thirdChord, &fourthChord }; }
 
         /** Whether any of its chords has notes */
         bool hasChordNotes() const
@@ -998,6 +1010,7 @@ private:
             chord.reset();
             secondChord.reset();
             thirdChord.reset();
+            fourthChord.reset();
         }
 
         /** A tuplet, where it starts: its notes' length in 64ths, their pitches and whether they're staccato */

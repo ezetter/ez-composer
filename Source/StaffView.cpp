@@ -5606,8 +5606,8 @@ void StaffView::updateChordButtons()
     // On a line, there are none after it.
     const auto numMeasures = juce::jmin (score.getNumMeasures(), (int) measureLayouts.size(), getShownMeasures().getEnd());
 
-    // One over each measure, and others over the second half, or second and last thirds, of a
-    // measure with several chords
+    // One over each measure, and others over the second half, or the later thirds or quarters,
+    // of a measure with several chords
     for (int chordIndex = 0; chordIndex < Score::maxChordsPerMeasure; ++chordIndex)
     {
         auto& buttons = getChordButtons (chordIndex);
@@ -5650,7 +5650,7 @@ void StaffView::updateChordButtons()
         // centred in their beats
         const auto partEdge = [&] (int index)
         {
-            return index == 0 ? layout.x
+            return numChords == 1 && index == 0 ? layout.x
                  : index >= numChords ? layout.x + layout.width
                                       : getOnsetX (measure, (double) score.getChordStart (index, numChords) / Score::slotsPerBeat) - 0.5f * layout.beatWidth;
         };
@@ -5660,9 +5660,7 @@ void StaffView::updateChordButtons()
             auto* button = getChordButtons (chordIndex)[measure];
             const auto* chord = score.getChord (part, measure, chordIndex);
             const auto hasChord = chord != nullptr && chord->hasNotes();
-            const auto partName = juce::String (numChords == 2 ? (chordIndex == 0 ? "the first half of " : "the second half of ")
-                                                               : chordIndex == 0 ? "the first third of "
-                                                               : chordIndex == 1 ? "the second third of " : "the last third of ");
+            const auto partName = "the " + Score::getChordPartName (chordIndex, numChords) + " of ";
 
             if (chordIndex >= numChords)
             {
@@ -5670,9 +5668,14 @@ void StaffView::updateChordButtons()
                 continue;
             }
 
+            // All of a measure's buttons the same width, as the narrowest part has room for
             const auto left = partEdge (chordIndex);
             const auto right = partEdge (chordIndex + 1);
-            const auto room = right - left - (several ? 0.6f : 1.2f) * staffSpace;
+            auto room = std::numeric_limits<float>::max();
+
+            for (int index = 0; index < numChords; ++index)
+                room = juce::jmin (room, partEdge (index + 1) - partEdge (index) - (several ? 0.6f : 1.2f) * staffSpace);
+
             const auto width = juce::jmax (0.0f, juce::jmin (room, 90.0f));
 
             button->setButtonText (hasChord ? (several && width < 64.0f ? "Edit" : "Edit Chord") : (several && width < 64.0f ? "Add" : "Add Chord"));
