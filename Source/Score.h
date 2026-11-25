@@ -816,20 +816,20 @@ public:
     void setChord (int part, int measure, std::optional<MeasureChord>, int index = 0);
 
     /** Sets a part's chords one after another, from one measure on, as setChord() does, each in
-        so many measures, or as many as its rhythm takes, if that's more, the rhythm starting again
-        in the measures after it takes, adding measures at the end, in every part, for any that
-        don't fit. A chord's number in chordMeasures, if there is one, multiplies its so many, as
-        for a chord saved tied over that many measures, which is tied over all of them if it can be.
+        a measure, or as many as its rhythm takes, if that's more, adding measures at the end, in
+        every part, for any that don't fit. A chord's number in chordMeasures, if there is one,
+        multiplies them, as for a chord saved tied over that many measures, which is tied over all
+        of them if it can be, the rhythm starting again in each.
         A chord lasting half, a third or a quarter of a measure, where the time signature has
         them, goes in that part of a measure, its position in chordPositions, the next ones
         going on in the same measure while they're later parts of it; parts none go in are rests.
         Where the time signature doesn't have them, it lasts a measure, as others do.
     */
-    void setChords (int part, int firstMeasure, const std::vector<MeasureChord>&, int measuresPerChord = 1,
+    void setChords (int part, int firstMeasure, const std::vector<MeasureChord>&,
                     const std::vector<int>& chordMeasures = {}, const std::vector<int>& chordPositions = {});
 
     /** How many measures chords take, one after another, as setChords() writes them */
-    int getChordsLength (const std::vector<MeasureChord>&, int measuresPerChord = 1, const std::vector<int>& chordMeasures = {},
+    int getChordsLength (const std::vector<MeasureChord>&, const std::vector<int>& chordMeasures = {},
                          const std::vector<int>& chordPositions = {}) const;
 
     /** Sets the chord that starts in a measure, or in one of its halves, as the chord window
@@ -1106,10 +1106,10 @@ private:
     */
     int putChord (int part, int firstMeasure, const MeasureChord&, int numMeasures = 1);
 
-    /** How many measures setChords() puts a chord in, as the index'th of them: so many per chord,
-        or its rhythm's measures if that's more, for each of the measures it was tied over.
+    /** How many measures setChords() puts a chord in, as the index'th of them: one, or its
+        rhythm's measures if that's more, for each of the measures it was tied over.
     */
-    int getChordMeasures (const MeasureChord&, int measuresPerChord, const std::vector<int>& chordMeasures, size_t index) const;
+    int getChordMeasures (const MeasureChord&, const std::vector<int>& chordMeasures, size_t index) const;
 
     /** Where setChords() puts each chord: how many measures from the first, and in how many, or
         for one in part of a measure, which part
@@ -1121,7 +1121,7 @@ private:
         std::optional<int> position;
     };
 
-    std::vector<PlacedChord> placeChords (const std::vector<MeasureChord>&, int measuresPerChord, const std::vector<int>& chordMeasures,
+    std::vector<PlacedChord> placeChords (const std::vector<MeasureChord>&, const std::vector<int>& chordMeasures,
                                           const std::vector<int>& chordPositions, int& length) const;
 
     /** How many measures a chord takes in its rhythm, or one without one */

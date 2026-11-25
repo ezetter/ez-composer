@@ -1875,16 +1875,16 @@ void MainComponent::showApplyProgressionPanel (juce::Component& button)
     applyProgressionPanel = panelPointer;
     panel->onCancel = close;
     panel->onDelete = [this] (const juce::String& name) { deleteSavedProgression (name); };
-    panel->onApply = [this, close] (const SavedProgression& progression, const ChordStyle& style, int measuresPerChord)
+    panel->onApply = [this, close] (const SavedProgression& progression, const ChordStyle& style)
     {
         close();
-        applyProgression (progression, style, measuresPerChord);
+        applyProgression (progression, style);
     };
 
     juce::CallOutBox::launchAsynchronously (std::move (panel), getLocalArea (&button, button.getLocalBounds()), this);
 }
 
-void MainComponent::applyProgression (const SavedProgression& progression, const ChordStyle& style, int measuresPerChord)
+void MainComponent::applyProgression (const SavedProgression& progression, const ChordStyle& style)
 {
     // The chord type and clef are kept for next time.
     progressionStyle = style;
@@ -1897,19 +1897,19 @@ void MainComponent::applyProgression (const SavedProgression& progression, const
     const auto chords = progression.createChords (score.getKey(), style);
     const auto chordMeasures = progression.getChordMeasures();                  // those each was tied over
     const auto chordPositions = progression.getChordPositions();                // in measures they shared
-    const auto count = score.getChordsLength (chords, measuresPerChord, chordMeasures, chordPositions);       // in measures
+    const auto count = score.getChordsLength (chords, chordMeasures, chordPositions);       // in measures
 
     if (chords.empty())
         return;
 
-    const auto write = [safeThis = juce::Component::SafePointer (this), part, first, chords, measuresPerChord, chordMeasures, chordPositions]
+    const auto write = [safeThis = juce::Component::SafePointer (this), part, first, chords, chordMeasures, chordPositions]
     {
         if (safeThis == nullptr || ! juce::isPositiveAndBelow (part, safeThis->score.getNumParts()))
             return;
 
         // The chord window's measure may be among them.
         safeThis->closeChordEditor();
-        safeThis->score.setChords (part, juce::jmin (first, safeThis->score.getNumMeasures()), chords, measuresPerChord, chordMeasures, chordPositions);
+        safeThis->score.setChords (part, juce::jmin (first, safeThis->score.getNumMeasures()), chords, chordMeasures, chordPositions);
         safeThis->scrollToMeasure (first);
     };
 

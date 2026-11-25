@@ -554,7 +554,7 @@ private:
         measures at the end if they don't all fit, and asking first if they'd take the place of
         notes or chords already there.
     */
-    void applyProgression (const SavedProgression&, const ChordStyle&, int measuresPerChord = 1);
+    void applyProgression (const SavedProgression&, const ChordStyle&);
 
     /** Takes a progression out of the ones saved, asking first. */
     void deleteSavedProgression (const juce::String& name);

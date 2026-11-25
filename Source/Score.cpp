@@ -1648,7 +1648,7 @@ void Score::setChord (int part, int measure, std::optional<MeasureChord> chord, 
     sendSynchronousChangeMessage();
 }
 
-std::vector<Score::PlacedChord> Score::placeChords (const std::vector<MeasureChord>& chords, int measuresPerChord, const std::vector<int>& chordMeasures,
+std::vector<Score::PlacedChord> Score::placeChords (const std::vector<MeasureChord>& chords, const std::vector<int>& chordMeasures,
                                                     const std::vector<int>& chordPositions, int& length) const
 {
     std::vector<PlacedChord> placed;
@@ -1673,7 +1673,7 @@ std::vector<Score::PlacedChord> Score::placeChords (const std::vector<MeasureCho
         }
 
         group.reset();
-        const auto numMeasures = getChordMeasures (chord, measuresPerChord, chordMeasures, i);
+        const auto numMeasures = getChordMeasures (chord, chordMeasures, i);
         placed.push_back ({ length, numMeasures, std::nullopt });
         length += juce::jmax (numMeasures, getRhythmMeasureCount (chord), chord.style.measures);
     }
@@ -1681,14 +1681,14 @@ std::vector<Score::PlacedChord> Score::placeChords (const std::vector<MeasureCho
     return placed;
 }
 
-void Score::setChords (int part, int firstMeasure, const std::vector<MeasureChord>& chords, int measuresPerChord,
+void Score::setChords (int part, int firstMeasure, const std::vector<MeasureChord>& chords,
                        const std::vector<int>& chordMeasures, const std::vector<int>& chordPositions)
 {
     if (firstMeasure < 0 || chords.empty())
         return;
 
     auto length = 0;
-    const auto placed = placeChords (chords, measuresPerChord, chordMeasures, chordPositions, length);
+    const auto placed = placeChords (chords, chordMeasures, chordPositions, length);
     std::optional<int> groupMeasure;
 
     for (size_t i = 0; i < chords.size(); ++i)
@@ -1738,20 +1738,20 @@ void Score::setChords (int part, int firstMeasure, const std::vector<MeasureChor
     sendSynchronousChangeMessage();
 }
 
-int Score::getChordsLength (const std::vector<MeasureChord>& chords, int measuresPerChord, const std::vector<int>& chordMeasures,
+int Score::getChordsLength (const std::vector<MeasureChord>& chords, const std::vector<int>& chordMeasures,
                             const std::vector<int>& chordPositions) const
 {
     auto length = 0;
-    placeChords (chords, measuresPerChord, chordMeasures, chordPositions, length);
+    placeChords (chords, chordMeasures, chordPositions, length);
     return length;
 }
 
-int Score::getChordMeasures (const MeasureChord& chord, int measuresPerChord, const std::vector<int>& chordMeasures, size_t index) const
+int Score::getChordMeasures (const MeasureChord& chord, const std::vector<int>& chordMeasures, size_t index) const
 {
-    // So many for each measure it was tied over, and with a rhythm, at least the rhythm, so the
+    // One for each measure it was tied over, or with a rhythm, the rhythm's measures, so the
     // rhythm goes again for each of them.
     const auto tiedOver = index < chordMeasures.size() ? juce::jmax (1, chordMeasures[index]) : 1;
-    return tiedOver * juce::jmax (measuresPerChord, getRhythmMeasureCount (chord));
+    return tiedOver * getRhythmMeasureCount (chord);
 }
 
 int Score::getRhythmMeasureCount (const MeasureChord& chord) const

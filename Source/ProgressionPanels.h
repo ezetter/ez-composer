@@ -102,15 +102,10 @@ public:
 
     ChordStyle getStyle() const;
 
-    static constexpr int maxMeasuresPerChord = 16;
-
-    /** How many measures each chord goes in, one after another: 1 to start with */
-    int getMeasuresPerChord() const;
-
-    /** Called when Apply is clicked, or a progression double-clicked, with the progression, the
-        style to write its chords in, and how many measures each goes in.
+    /** Called when Apply is clicked, or a progression double-clicked, with the progression and
+        the style to write its chords in.
     */
-    std::function<void (const SavedProgression&, const ChordStyle&, int measuresPerChord)> onApply;
+    std::function<void (const SavedProgression&, const ChordStyle&)> onApply;
 
     /** Called when Delete is clicked, with the chosen progression's name. */
     std::function<void (const juce::String& name)> onDelete;
@@ -134,8 +129,7 @@ private:
     std::vector<SavedProgression> allProgressions, progressions;     // all of them, and those the search finds, which are shown
     ProgressionSearch search;
 
-    juce::Label heading, targetLabel, searchLabel, typeLabel, clefLabel, lengthLabel, rhythmLabel, measuresLabel;
-    juce::Slider measuresSlider;
+    juce::Label heading, targetLabel, searchLabel, typeLabel, clefLabel, lengthLabel, rhythmLabel;
     juce::ListBox list { "Saved progressions", this };
     juce::ComboBox typeBox, lengthBox, rhythmBox;
     std::vector<Rhythm> rhythms;

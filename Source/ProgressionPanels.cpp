@@ -340,14 +340,6 @@ ApplyProgressionPanel::ApplyProgressionPanel (const std::vector<SavedProgression
     makeLabel (clefLabel, "Clef");
     makeLabel (lengthLabel, "Note length");
     makeLabel (rhythmLabel, "Rhythm");
-    makeLabel (measuresLabel, "Measures per chord");
-
-    // Its tip first, so its buttons and box get it too, as its style makes them
-    measuresSlider.setTooltip ("How many measures each chord goes in, one after another, at least as many as its rhythm takes");
-    measuresSlider.setSliderStyle (juce::Slider::IncDecButtons);
-    measuresSlider.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 44, rowHeight);
-    measuresSlider.setRange (1, maxMeasuresPerChord, 1);
-    measuresSlider.setValue (1, juce::dontSendNotification);
 
     list.setRowHeight (listRowHeight);
     list.setColour (juce::ListBox::outlineColourId, juce::Colours::black.withAlpha (0.15f));
@@ -424,7 +416,7 @@ ApplyProgressionPanel::ApplyProgressionPanel (const std::vector<SavedProgression
     applyButton.onClick = [this] { apply(); };
 
     for (auto* component : std::initializer_list<juce::Component*> { &heading, &targetLabel, &list, &searchButton, &searchLabel, &clearSearchButton, &typeLabel, &typeBox, &clefLabel, &trebleButton, &bassButton,
-                                                                     &lengthLabel, &lengthBox, &rhythmLabel, &rhythmBox, &measuresLabel, &measuresSlider,
+                                                                     &lengthLabel, &lengthBox, &rhythmLabel, &rhythmBox,
                                                                      &deleteButton, &cancelButton, &applyButton })
         addAndMakeVisible (component);
 
@@ -435,7 +427,7 @@ ApplyProgressionPanel::ApplyProgressionPanel (const std::vector<SavedProgression
     showProgressions (saved, chosenName, 0);
 
     setSize (panelWidth, padding * 2 + 16 + gap + 34 + gap + listRows * listRowHeight + 2 + gap + rowHeight + gap * 2
-                             + 5 * (rowHeight + gap) + gap + rowHeight);
+                             + 4 * (rowHeight + gap) + gap + rowHeight);
 }
 
 void ApplyProgressionPanel::setProgressions (const std::vector<SavedProgression>& saved)
@@ -536,11 +528,6 @@ ChordStyle ApplyProgressionPanel::getStyle() const
     return style;
 }
 
-int ApplyProgressionPanel::getMeasuresPerChord() const
-{
-    return juce::jlimit (1, maxMeasuresPerChord, juce::roundToInt (measuresSlider.getValue()));
-}
-
 void ApplyProgressionPanel::updateLength()
 {
     // A rhythm says how long the notes are instead.
@@ -561,7 +548,7 @@ void ApplyProgressionPanel::apply()
     {
         const auto progression = *chosen;
         const auto style = getStyle();
-        onApply (progression, style, getMeasuresPerChord());
+        onApply (progression, style);
     }
 }
 
@@ -658,11 +645,6 @@ void ApplyProgressionPanel::resized()
     auto rhythmRow = bounds.removeFromTop (rowHeight);
     rhythmLabel.setBounds (rhythmRow.removeFromLeft (labelWidth));
     rhythmBox.setBounds (rhythmRow);
-    bounds.removeFromTop (gap);
-
-    auto measuresRow = bounds.removeFromTop (rowHeight);
-    measuresLabel.setBounds (measuresRow.removeFromLeft (130));
-    measuresSlider.setBounds (measuresRow.removeFromLeft (110));
     bounds.removeFromTop (gap * 2);
 
     auto buttons = bounds.removeFromTop (rowHeight);
