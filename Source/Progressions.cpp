@@ -78,9 +78,10 @@ std::vector<MeasureChord> SavedProgression::createChords (music::Key newKey, con
             measureChord.spec = chord.spec;
         }
 
-        // A block chord left to its type is tied over its measures as it is, but a rolled one is
-        // only held over two measures with Two measures.
-        if (chord.measures == 2 && style.type == music::ChordType::rolled && ! style.noteLength.has_value() && ! style.rhythm.has_value())
+        // A block or rolled chord left to its type that was in two measures lasts Two measures,
+        // as it can in the chord window. A block chord in more is tied over them as it is.
+        if (chord.measures == 2 && (style.type == music::ChordType::block || style.type == music::ChordType::rolled)
+            && ! style.noteLength.has_value() && ! style.rhythm.has_value())
             measureChord.style.measures = 2;
 
         // Lasting half, a third or a quarter of a measure, as it did, without a rhythm, which

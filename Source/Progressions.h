@@ -50,7 +50,7 @@ struct SavedProgression
 
     /** The chords, in a key, written in a style. A spec's chord keeps its numeral; notes set on
         the piano move with the key's tonic, and go to the staff, as far into its range.
-        A rolled chord that was tied over two measures lasts Two measures. One that shared its
+        A block or rolled chord that was in two measures lasts Two measures. One that shared its
         measure, lasting half, a third or a quarter of it, lasts as long again, unless the style
         has a rhythm or lasts two measures.
     */
