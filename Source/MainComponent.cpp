@@ -1896,19 +1896,20 @@ void MainComponent::applyProgression (const SavedProgression& progression, const
     const auto first = getPlaybackMeasure();
     const auto chords = progression.createChords (score.getKey(), style);
     const auto chordMeasures = progression.getChordMeasures();                  // those each was tied over
-    const auto count = score.getChordsLength (chords, measuresPerChord, chordMeasures);       // in measures
+    const auto chordPositions = progression.getChordPositions();                // in measures they shared
+    const auto count = score.getChordsLength (chords, measuresPerChord, chordMeasures, chordPositions);       // in measures
 
     if (chords.empty())
         return;
 
-    const auto write = [safeThis = juce::Component::SafePointer (this), part, first, chords, measuresPerChord, chordMeasures]
+    const auto write = [safeThis = juce::Component::SafePointer (this), part, first, chords, measuresPerChord, chordMeasures, chordPositions]
     {
         if (safeThis == nullptr || ! juce::isPositiveAndBelow (part, safeThis->score.getNumParts()))
             return;
 
         // The chord window's measure may be among them.
         safeThis->closeChordEditor();
-        safeThis->score.setChords (part, juce::jmin (first, safeThis->score.getNumMeasures()), chords, measuresPerChord, chordMeasures);
+        safeThis->score.setChords (part, juce::jmin (first, safeThis->score.getNumMeasures()), chords, measuresPerChord, chordMeasures, chordPositions);
         safeThis->scrollToMeasure (first);
     };
 

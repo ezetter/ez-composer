@@ -1648,28 +1648,101 @@ void Score::setChord (int part, int measure, std::optional<MeasureChord> chord, 
     sendSynchronousChangeMessage();
 }
 
+std::vector<Score::PlacedChord> Score::placeChords (const std::vector<MeasureChord>& chords, int measuresPerChord, const std::vector<int>& chordMeasures,
+                                                    const std::vector<int>& chordPositions, int& length) const
+{
+    std::vector<PlacedChord> placed;
+    length = 0;
+    std::optional<std::pair<int, int>> group;     // the division and position of the part of a measure before
+
+    for (size_t i = 0; i < chords.size(); ++i)
+    {
+        const auto& chord = chords[i];
+        const auto division = chord.style.division;
+        const auto position = i < chordPositions.size() ? chordPositions[i] : 0;
+
+        if (chord.style.isDivided() && canDivide (division) && ! chord.style.rhythm.has_value() && juce::isPositiveAndBelow (position, division))
+        {
+            // On in the same measure while it's a later part of it
+            if (! (group.has_value() && group->first == division && position > group->second))
+                ++length;
+
+            placed.push_back ({ length - 1, 1, position });
+            group = std::pair (division, position);
+            continue;
+        }
+
+        group.reset();
+        const auto numMeasures = getChordMeasures (chord, measuresPerChord, chordMeasures, i);
+        placed.push_back ({ length, numMeasures, std::nullopt });
+        length += juce::jmax (numMeasures, getRhythmMeasureCount (chord), chord.style.measures);
+    }
+
+    return placed;
+}
+
 void Score::setChords (int part, int firstMeasure, const std::vector<MeasureChord>& chords, int measuresPerChord,
-                       const std::vector<int>& chordMeasures)
+                       const std::vector<int>& chordMeasures, const std::vector<int>& chordPositions)
 {
     if (firstMeasure < 0 || chords.empty())
         return;
 
-    auto measure = firstMeasure;
+    auto length = 0;
+    const auto placed = placeChords (chords, measuresPerChord, chordMeasures, chordPositions, length);
+    std::optional<int> groupMeasure;
 
     for (size_t i = 0; i < chords.size(); ++i)
-        measure += putChord (part, measure, chords[i], getChordMeasures (chords[i], measuresPerChord, chordMeasures, i));
+    {
+        const auto measure = firstMeasure + placed[i].measure;
+
+        if (! placed[i].position.has_value())
+        {
+            auto chord = chords[i];
+            chord.style.division = 1;
+            putChord (part, measure, chord, placed[i].numMeasures);
+            groupMeasure.reset();
+            continue;
+        }
+
+        while (getNumMeasures() <= measure)
+        {
+            for (auto& eachPart : parts)
+                eachPart.measures.emplace_back();
+
+            repeats.emplace_back();
+        }
+
+        // A measure starting afresh has rests in the parts no chord goes in.
+        auto& target = getMeasure (part, measure);
+
+        if (groupMeasure != measure)
+        {
+            target.clearChords();
+
+            for (int index = 0; index < chords[i].style.division; ++index)
+                target.getChord (index) = MeasureChord { {}, {}, chords[i].style, {}, {} };
+
+            groupMeasure = measure;
+        }
+
+        auto chord = chords[i];
+        chord.tiedToNext = false;
+        chord.rhythmMeasure = 0;
+        chord.style.measures = 1;
+        target.getChord (*placed[i].position) = chord;
+        tidyChord (target);
+        untieOrphanedChord (part, measure + 1);
+    }
 
     pruneTies();
     sendSynchronousChangeMessage();
 }
 
-int Score::getChordsLength (const std::vector<MeasureChord>& chords, int measuresPerChord, const std::vector<int>& chordMeasures) const
+int Score::getChordsLength (const std::vector<MeasureChord>& chords, int measuresPerChord, const std::vector<int>& chordMeasures,
+                            const std::vector<int>& chordPositions) const
 {
     auto length = 0;
-
-    for (size_t i = 0; i < chords.size(); ++i)
-        length += juce::jmax (getChordMeasures (chords[i], measuresPerChord, chordMeasures, i), chords[i].style.measures);
-
+    placeChords (chords, measuresPerChord, chordMeasures, chordPositions, length);
     return length;
 }
 

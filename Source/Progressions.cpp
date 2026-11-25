@@ -83,10 +83,25 @@ std::vector<MeasureChord> SavedProgression::createChords (music::Key newKey, con
         if (chord.measures == 2 && style.type == music::ChordType::rolled && ! style.noteLength.has_value() && ! style.rhythm.has_value())
             measureChord.style.measures = 2;
 
+        // Lasting half, a third or a quarter of a measure, as it did, without a rhythm, which
+        // takes whole measures
+        if (chord.division > 1 && ! style.rhythm.has_value() && style.measures == 1)
+            measureChord.style.division = chord.division;
+
         created.push_back (measureChord);
     }
 
     return created;
+}
+
+std::vector<int> SavedProgression::getChordPositions() const
+{
+    std::vector<int> positions;
+
+    for (const auto& chord : chords)
+        positions.push_back (chord.position);
+
+    return positions;
 }
 
 std::vector<int> SavedProgression::getChordMeasures() const
@@ -131,6 +146,12 @@ juce::var SavedProgression::toJSON() const
 
         if (chord.measures > 1)
             chordObject->setProperty ("measures", chord.measures);
+
+        if (chord.division > 1)
+        {
+            chordObject->setProperty ("division", chord.division);
+            chordObject->setProperty ("position", chord.position);
+        }
 
         if (chord.keyboardNotes.has_value())
         {
@@ -178,6 +199,11 @@ std::optional<SavedProgression> SavedProgression::fromJSON (const juce::var& jso
         music::tidySuspension (chord.spec);
         chord.staff = c.getProperty ("staff", {}).toString() == "bass" ? Staff::bass : Staff::treble;
         chord.measures = readInt (c.getProperty ("measures", {}), 1, maxChordMeasures, 1);
+
+        // Lasting part of a measure, and which part, in progressions saved since there were
+        // halves, thirds and quarters
+        chord.division = readInt (c.getProperty ("division", {}), 1, Score::maxChordsPerMeasure, 1);
+        chord.position = readInt (c.getProperty ("position", {}), 0, chord.division - 1, 0);
 
         // The combinations the chord panel allows: an added note suits the chord's quality and
         // can't go with + / °, and only 7th chords have a 3rd inversion.
@@ -232,13 +258,15 @@ SavedProgression getProgression (const Score& score, int part)
 
     for (int measure = 0; measure < score.getNumMeasures(); ++measure)
     {
-        // A measure with two or three chords, each lasting half or a third of it, gives them all,
-        // one after another, each a chord of its own.
+        // A measure with two, three or four chords, each lasting half, a third or a quarter of
+        // it, gives them all, one after another, each lasting as long, in its part of the measure.
         if (score.hasSeveralChords (part, measure))
         {
-            for (int index = 0; index < score.getNumChords (part, measure); ++index)
+            const auto numChords = score.getNumChords (part, measure);
+
+            for (int index = 0; index < numChords; ++index)
                 if (const auto* half = score.getChord (part, measure, index); half != nullptr && half->hasNotes())
-                    progression.chords.push_back ({ half->spec, half->keyboardNotes, half->style.staff, 1 });
+                    progression.chords.push_back ({ half->spec, half->keyboardNotes, half->style.staff, 1, numChords, index });
 
             continue;
         }

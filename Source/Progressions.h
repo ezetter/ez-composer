@@ -26,6 +26,12 @@ struct SavedProgression
         /** How many measures it was tied over, one after another, as one chord */
         int measures = 1;
 
+        /** How many chords shared its measure, 1, or 2 for halves, 3 for thirds and 4 for
+            quarters, and which of them it was, from 0
+        */
+        int division = 1;
+        int position = 0;
+
         bool operator== (const Chord&) const = default;
     };
 
@@ -44,12 +50,17 @@ struct SavedProgression
 
     /** The chords, in a key, written in a style. A spec's chord keeps its numeral; notes set on
         the piano move with the key's tonic, and go to the staff, as far into its range.
-        A rolled chord that was tied over two measures lasts Two measures.
+        A rolled chord that was tied over two measures lasts Two measures. One that shared its
+        measure, lasting half, a third or a quarter of it, lasts as long again, unless the style
+        has a rhythm or lasts two measures.
     */
     std::vector<MeasureChord> createChords (music::Key, const ChordStyle&) const;
 
     /** How many measures each chord was tied over, as Score::setChords() takes them */
     std::vector<int> getChordMeasures() const;
+
+    /** Which part of its measure each chord was in, as Score::setChords() takes them */
+    std::vector<int> getChordPositions() const;
 
     /** A name as it's kept: on one line, without spaces at either end, and no longer than the longest. */
     static juce::String tidyName (const juce::String&);

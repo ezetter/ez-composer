@@ -820,12 +820,17 @@ public:
         in the measures after it takes, adding measures at the end, in every part, for any that
         don't fit. A chord's number in chordMeasures, if there is one, multiplies its so many, as
         for a chord saved tied over that many measures, which is tied over all of them if it can be.
+        A chord lasting half, a third or a quarter of a measure, where the time signature has
+        them, goes in that part of a measure, its position in chordPositions, the next ones
+        going on in the same measure while they're later parts of it; parts none go in are rests.
+        Where the time signature doesn't have them, it lasts a measure, as others do.
     */
     void setChords (int part, int firstMeasure, const std::vector<MeasureChord>&, int measuresPerChord = 1,
-                    const std::vector<int>& chordMeasures = {});
+                    const std::vector<int>& chordMeasures = {}, const std::vector<int>& chordPositions = {});
 
     /** How many measures chords take, one after another, as setChords() writes them */
-    int getChordsLength (const std::vector<MeasureChord>&, int measuresPerChord = 1, const std::vector<int>& chordMeasures = {}) const;
+    int getChordsLength (const std::vector<MeasureChord>&, int measuresPerChord = 1, const std::vector<int>& chordMeasures = {},
+                         const std::vector<int>& chordPositions = {}) const;
 
     /** Sets the chord that starts in a measure, or in one of its halves, as the chord window
         does: with a rhythm that takes more than one measure, in as many, one after another,
@@ -1105,6 +1110,19 @@ private:
         or its rhythm's measures if that's more, for each of the measures it was tied over.
     */
     int getChordMeasures (const MeasureChord&, int measuresPerChord, const std::vector<int>& chordMeasures, size_t index) const;
+
+    /** Where setChords() puts each chord: how many measures from the first, and in how many, or
+        for one in part of a measure, which part
+    */
+    struct PlacedChord
+    {
+        int measure = 0;
+        int numMeasures = 1;
+        std::optional<int> position;
+    };
+
+    std::vector<PlacedChord> placeChords (const std::vector<MeasureChord>&, int measuresPerChord, const std::vector<int>& chordMeasures,
+                                          const std::vector<int>& chordPositions, int& length) const;
 
     /** How many measures a chord takes in its rhythm, or one without one */
     int getRhythmMeasureCount (const MeasureChord&) const;
