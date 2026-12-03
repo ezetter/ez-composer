@@ -877,6 +877,11 @@ Passage Score::getPassage (int part, const std::vector<WrittenItem>& items) cons
     if (passage.isEmpty())
         return passage;
 
+    // The slurs whose first and last notes are among them
+    for (const auto& slur : getSlurs (part))
+        if (hasSlurEnds (part, items, slur))
+            passage.slurs.push_back ({ slur.staff, slur.measure * slotsPerMeasure + toSlot (slur.beat) - first, toSlot (slur.length), slur.voice });
+
     for (auto& note : passage.notes)
         note.start -= first;
 
@@ -947,9 +952,48 @@ std::optional<Passage> Score::transposeSemitones (Passage passage, int semitones
     return passage;
 }
 
+bool Score::hasSlurEnds (int part, const std::vector<WrittenItem>& items, const SlurMark& slur) const
+{
+    const auto slotsPerMeasure = getSlotsPerMeasure();
+    const auto start = slur.measure * slotsPerMeasure + toSlot (slur.beat);
+
+    // A note starting there, or a tuplet with a note starting there, on its staff, in its voice
+    const auto hasNoteAt = [&] (int at)
+    {
+        return std::any_of (items.begin(), items.end(), [&] (const WrittenItem& item)
+        {
+            if (item.staff != slur.staff || item.voice != slur.voice || ! juce::isPositiveAndBelow (item.measure, getNumMeasures()))
+                return false;
+
+            const auto itemAt = item.measure * slotsPerMeasure + toSlot (item.beat);
+
+            if (item.kind == WrittenItem::Kind::note)
+                return itemAt == at;
+
+            if (item.kind == WrittenItem::Kind::tuplet)
+                if (const auto& tuplet = getMeasure (part, item.measure).tuplets[getLane (item.staff, item.voice)][(size_t) toSlot (item.beat)])
+                    return at >= itemAt && at < itemAt + tuplet->getLength();
+
+            return false;
+        });
+    };
+
+    return hasNoteAt (start) && hasNoteAt (start + toSlot (slur.length));
+}
+
 void Score::removeItems (int part, const std::vector<WrittenItem>& items)
 {
     auto changed = false;
+
+    // Slurs go with their notes, when they're all taken out.
+    for (const auto& slur : getSlurs (part))
+    {
+        if (hasSlurEnds (part, items, slur))
+        {
+            getMeasure (part, slur.measure).slurs[(size_t) slur.staff][(size_t) toSlot (slur.beat)].reset();
+            changed = true;
+        }
+    }
 
     for (const auto& item : items)
     {
@@ -1017,6 +1061,13 @@ std::vector<WrittenItem> Score::writePassage (int part, const Passage& passage, 
             if (used[getLane (staff, voice)])
                 clearStretch (part, staff, { start, start + passage.length }, voice);
 
+    // Slurs starting there in those voices go too, where it has slurs of its own to write.
+    if (! passage.slurs.empty())
+        for (const auto& slur : getSlurs (part))
+            if (const auto at = slur.measure * slotsPerMeasure + toSlot (slur.beat);
+                used[getLane (slur.staff, slur.voice)] && at >= start && at < start + passage.length)
+                getMeasure (part, slur.measure).slurs[(size_t) slur.staff][(size_t) toSlot (slur.beat)].reset();
+
     const auto locate = [&] (int at) { return std::pair { at / slotsPerMeasure, at % slotsPerMeasure }; };
 
     // A tuplet has to fit in its measure.
@@ -1077,6 +1128,15 @@ std::vector<WrittenItem> Score::writePassage (int part, const Passage& passage, 
             at += piece;
             remaining -= piece;
         }
+    }
+
+    // Its slurs, over the notes where they've gone
+    for (const auto& slur : passage.slurs)
+    {
+        const auto [m, slot] = locate (start + slur.start);
+
+        if (slur.length > 0 && start + slur.start + slur.length < getNumMeasures() * slotsPerMeasure)
+            getMeasure (part, m).slurs[(size_t) slur.staff][(size_t) slot] = SlurStart { slur.voice, slur.length };
     }
 
     pruneTies();

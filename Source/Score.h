@@ -141,9 +141,18 @@ struct Passage
         int voice = 0;
     };
 
+    /** A slur over the passage's notes, from where its first note starts to where its last does */
+    struct SlurItem
+    {
+        Staff staff;
+        int start, length;
+        int voice = 0;
+    };
+
     std::vector<NoteItem> notes;
     std::vector<RestItem> rests;
     std::vector<TupletItem> tuplets;
+    std::vector<SlurItem> slurs;
     int origin = 0;     // where it was taken from, in 64ths from the start of the score
     int length = 0;     // in 64ths, from when the first starts to when the last ends
 
@@ -1285,6 +1294,9 @@ private:
         voice stays with the one it's tied from.
     */
     void tidyVoices();
+
+    /** Whether some of a part's notes and tuplets have a slur's first and last notes among them */
+    bool hasSlurEnds (int part, const std::vector<WrittenItem>&, const SlurMark&) const;
 
     /** Moves the notes and tuplets in a staff's first voice that play during a stretch of a
         measure, in 64ths, to its second, without saying so.
