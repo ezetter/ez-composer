@@ -1206,6 +1206,8 @@ bool Score::toggleTie (int part, Staff staff, int measure, double beat, int othe
 
 void Score::pruneTies()
 {
+    tidyVoices();
+
     // Notes a shorter time signature hides keep their ties, for when they're back.
     for (int part = 0; part < getNumParts(); ++part)
         for (int measure = 0; measure < getNumMeasures(); ++measure)
@@ -2338,6 +2340,270 @@ bool Score::hasSecondVoice (int part, Staff staff, int measure) const
             return true;
 
     return ! getTuplets (part, staff, measure, 1).empty();
+}
+
+namespace
+{
+    /** A note or chord, tuplet or rest written in one of a staff's voices in a measure, as
+        chooseVoice() sees it: from and to which 64th it plays
+    */
+    struct VoiceItem
+    {
+        int start = 0, end = 0;
+        Score::Adding kind = Score::Adding::note;
+        std::vector<music::Pitch> pitches;
+    };
+}
+
+Score::VoiceChoice Score::chooseVoice (int part, Staff staff, int measure, double beat, double length, Adding adding,
+                                       std::optional<music::Pitch> pitch) const
+{
+    const auto slots = getSlotsPerMeasure();
+    const auto slot = toSlot (beat);
+
+    if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (measure, getNumMeasures())
+        || ! juce::isPositiveAndBelow (slot, slots) || chordUsesStaff (part, measure, staff))
+        return {};
+
+    const auto& target = getMeasure (part, measure);
+    const auto end = adding == Adding::tuplet ? juce::jmin (slots, slot + toSlot (length))
+                                              : slot + fitNoteLength (toSlot (length), slots - slot);
+
+    const auto getItems = [&] (int voice)
+    {
+        const auto lane = getLane (staff, voice);
+        std::vector<VoiceItem> items;
+
+        for (int at = 0; at < slots; ++at)
+        {
+            if (const auto& notes = target.notes[lane][(size_t) at]; ! notes.empty())
+                items.push_back ({ at, at + target.lengths[lane][(size_t) at], Adding::note, notes });
+
+            if (const auto& tuplet = target.tuplets[lane][(size_t) at])
+                items.push_back ({ at, at + tuplet->getLength(), Adding::tuplet, tuplet->pitches });
+
+            if (const auto rest = target.rests[lane][(size_t) at]; rest > 0)
+                items.push_back ({ at, at + rest, Adding::rest, {} });
+        }
+
+        return items;
+    };
+
+    // What's in a voice's way: what plays while it lasts, but notes it joins as a chord, starting
+    // together and as long, a rest it cuts short or takes the place of, and a tuplet it takes the
+    // place of.
+    const auto getInTheWay = [&] (const std::vector<VoiceItem>& items)
+    {
+        std::vector<VoiceItem> inTheWay;
+
+        for (const auto& item : items)
+        {
+            if (item.end <= slot || item.start >= end)
+                continue;
+
+            const auto together = item.start == slot;
+
+            if ((adding == Adding::note && item.kind == Adding::note && together && item.end == end)
+                || (item.kind == Adding::rest && (! together || adding == Adding::rest))
+                || (adding == Adding::tuplet && item.kind == Adding::tuplet && together))
+                continue;
+
+            inTheWay.push_back (item);
+        }
+
+        return inTheWay;
+    };
+
+    const auto first = getItems (0), second = getItems (1);
+    const auto firstInTheWay = getInTheWay (first), secondInTheWay = getInTheWay (second);
+
+    if (firstInTheWay.empty())
+        return { 0, false };
+
+    const auto startsTogether = std::any_of (firstInTheWay.begin(), firstInTheWay.end(), [&] (const VoiceItem& item) { return item.start == slot; });
+
+    // A note held from before, or starting later, is cut short or taken out, as it always was,
+    // unless the measure has a second voice already for it to go in.
+    if (! startsTogether)
+        return { secondInTheWay.empty() && ! second.empty() ? 1 : 0, false };
+
+    // The first voice's notes it's with: their highest and lowest steps
+    auto highest = std::numeric_limits<int>::min(), lowest = std::numeric_limits<int>::max();
+    auto movingFrom = slot, movingTo = end;
+
+    for (const auto& item : firstInTheWay)
+    {
+        for (const auto& p : item.pitches)
+        {
+            highest = juce::jmax (highest, p.step);
+            lowest = juce::jmin (lowest, p.step);
+        }
+
+        movingFrom = juce::jmin (movingFrom, item.start);
+        movingTo = juce::jmax (movingTo, item.end);
+    }
+
+    if (secondInTheWay.empty())
+    {
+        // Higher than them, it goes in the first voice, and they go down to the second, if it
+        // has room for them.
+        const auto above = pitch.has_value() && highest != std::numeric_limits<int>::min() && pitch->step > highest;
+        const auto roomBelow = std::none_of (second.begin(), second.end(), [&] (const VoiceItem& item)
+        {
+            return item.start < movingTo && item.end > movingFrom;
+        });
+
+        if (above && roomBelow)
+            return { 0, true };
+
+        return { 1, false };
+    }
+
+    // Both voices have something else there: it's the voice it's on the side of.
+    return { pitch.has_value() && lowest != std::numeric_limits<int>::max() && pitch->step >= lowest ? 0 : 1, false };
+}
+
+void Score::moveToVoice (Measure& target, Staff staff, int slot, int fromVoice, int toVoice)
+{
+    const auto from = getLane (staff, fromVoice), to = getLane (staff, toVoice);
+    const auto at = (size_t) slot;
+
+    target.notes[to][at] = std::exchange (target.notes[from][at], {});
+    target.ties[to][at] = std::exchange (target.ties[from][at], {});
+    target.lengths[to][at] = std::exchange (target.lengths[from][at], slotsPerBeat);
+    target.staccato[to][at] = std::exchange (target.staccato[from][at], false);
+    target.rests[to][at] = std::exchange (target.rests[from][at], 0);
+    target.tuplets[to][at] = std::exchange (target.tuplets[from][at], std::nullopt);
+}
+
+void Score::moveFirstVoiceDown (int part, Staff staff, int measure, int from, int to)
+{
+    auto& target = getMeasure (part, measure);
+    const auto lane = getLane (staff, 0);
+
+    for (int slot = 0; slot < juce::jmin (to, getSlotsPerMeasure()); ++slot)
+    {
+        const auto& notes = target.notes[lane][(size_t) slot];
+        const auto& tuplet = target.tuplets[lane][(size_t) slot];
+        const auto noteEnd = notes.empty() ? 0 : slot + target.lengths[lane][(size_t) slot];
+        const auto tupletEnd = tuplet.has_value() ? slot + tuplet->getLength() : 0;
+
+        if (juce::jmax (noteEnd, tupletEnd) > from)
+        {
+            // Just the note or tuplet: a rest written there stays, for what's added to take the place of.
+            const auto rest = std::exchange (target.rests[lane][(size_t) slot], 0);
+            moveToVoice (target, staff, slot, 0, 1);
+            target.rests[lane][(size_t) slot] = rest;
+        }
+    }
+}
+
+std::optional<int> Score::addNoteInItsVoice (Note note)
+{
+    const auto choice = chooseVoice (note.part, note.staff, note.measure, note.beat, note.length, Adding::note, note.pitch);
+
+    // The note may already be there, in either voice.
+    for (int voice = 0; voice < numVoices; ++voice)
+    {
+        const auto& there = getNotes (note.part, note.staff, note.measure, note.beat, voice);
+
+        if (std::find (there.begin(), there.end(), note.pitch) != there.end())
+        {
+            note.voice = voice;
+            return addNote (note) ? std::optional (voice) : std::nullopt;
+        }
+    }
+
+    if (choice.firstMovesDown)
+        moveFirstVoiceDown (note.part, note.staff, note.measure, toSlot (note.beat), toSlot (note.beat + note.length));
+
+    note.voice = choice.voice;
+    return addNote (note) ? std::optional (choice.voice) : std::nullopt;
+}
+
+std::optional<int> Score::addRestInItsVoice (int part, Staff staff, int measure, double beat, double length, std::optional<music::Pitch> height)
+{
+    const auto choice = chooseVoice (part, staff, measure, beat, length, Adding::rest, height);
+
+    if (choice.firstMovesDown)
+        moveFirstVoiceDown (part, staff, measure, toSlot (beat), toSlot (beat + length));
+
+    return addRest (part, staff, measure, beat, length, choice.voice) ? std::optional (choice.voice) : std::nullopt;
+}
+
+std::optional<int> Score::addTupletInItsVoice (Tuplet tuplet)
+{
+    const auto choice = chooseVoice (tuplet.part, tuplet.staff, tuplet.measure, tuplet.beat, tuplet.getLength(), Adding::tuplet,
+                                     tuplet.pitches.empty() ? std::nullopt : std::optional (tuplet.pitches.front()));
+
+    if (choice.firstMovesDown)
+        moveFirstVoiceDown (tuplet.part, tuplet.staff, tuplet.measure, toSlot (tuplet.beat), toSlot (tuplet.beat + tuplet.getLength()));
+
+    tuplet.voice = choice.voice;
+    return addTuplet (tuplet) ? std::optional (choice.voice) : std::nullopt;
+}
+
+void Score::tidyVoices()
+{
+    const auto slots = getSlotsPerMeasure();
+
+    for (int part = 0; part < getNumParts(); ++part)
+        for (int measure = 0; measure < getNumMeasures(); ++measure)
+            for (auto staff : { Staff::treble, Staff::bass })
+            {
+                auto& target = getMeasure (part, measure);
+                const auto firstLane = getLane (staff, 0), secondLane = getLane (staff, 1);
+
+                if (! target.hasAnythingIn (secondLane))
+                    continue;
+
+                const auto getEnd = [&] (size_t lane, int slot)
+                {
+                    const auto& tuplet = target.tuplets[lane][(size_t) slot];
+                    return juce::jmax (target.notes[lane][(size_t) slot].empty() ? slot : slot + target.lengths[lane][(size_t) slot],
+                                       tuplet.has_value() ? slot + tuplet->getLength() : slot,
+                                       slot + target.rests[lane][(size_t) slot]);
+                };
+
+                for (int slot = 0; slot < slots; ++slot)
+                {
+                    const auto end = getEnd (secondLane, slot);
+
+                    if (end == slot)
+                        continue;
+
+                    // Not while the first voice has anything
+                    auto firstHasRoom = true;
+
+                    for (int other = 0; other < juce::jmin (end, slots) && firstHasRoom; ++other)
+                    {
+                        const auto otherEnd = getEnd (firstLane, other);
+                        firstHasRoom = otherEnd == other || otherEnd <= slot;
+                    }
+
+                    if (! firstHasRoom)
+                        continue;
+
+                    // Nor tied from a note staying in the second voice: in the measure, or at its
+                    // start, the last measure
+                    const auto& notes = target.notes[secondLane][(size_t) slot];
+                    const auto tiedFrom = [&] (const Measure& earlier, int endingAt)
+                    {
+                        for (int other = 0; other < juce::jmin (endingAt, slots); ++other)
+                            if (! earlier.notes[secondLane][(size_t) other].empty() && other + earlier.lengths[secondLane][(size_t) other] == endingAt)
+                                for (const auto& tied : earlier.ties[secondLane][(size_t) other])
+                                    if (std::find (notes.begin(), notes.end(), tied) != notes.end())
+                                        return true;
+
+                        return false;
+                    };
+
+                    if (tiedFrom (target, slot) || (slot == 0 && measure > 0 && tiedFrom (getMeasure (part, measure - 1), slots)))
+                        continue;
+
+                    moveToVoice (target, staff, slot, 1, 0);
+                }
+            }
 }
 
 bool Score::isPartEmpty (int part) const

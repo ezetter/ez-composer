@@ -399,6 +399,44 @@ public:
         a written rest, where the time signature has room for them.
     */
     bool hasSecondVoice (int part, Staff, int measure) const;
+
+    /** What's being added where a click or a step puts it, for chooseVoice() */
+    enum class Adding { note, tuplet, rest };
+
+    /** Which voice something added at a point goes in, worked out from what's there, and whether
+        the first voice's notes there move to the second to make room for it.
+    */
+    struct VoiceChoice
+    {
+        int voice = 0;
+        bool firstMovesDown = false;
+
+        bool operator== (const VoiceChoice&) const = default;
+    };
+
+    /** Which voice a note, tuplet or rest goes in, lasting so many beats from a point, there
+        being no buttons to choose one. It's the first voice, as it always was, unless the first
+        has something else starting just then, of another length, or a note under a rest or a rest
+        under a note. Then it goes in the second voice, below, unless it's higher than the first's
+        notes there, when they move down to the second voice, and it goes in the first, if the
+        second has room for them. Once a measure has a second voice, a note that starts while the
+        first voice's note is held goes in the second, rather than cutting the held note short.
+        Where both voices have something else there, it's the one it's on the side of: under the
+        first voice's notes, the second. A pitch is the note's, or for a rest, how high it's put.
+    */
+    VoiceChoice chooseVoice (int part, Staff, int measure, double beat, double length, Adding, std::optional<music::Pitch>) const;
+
+    /** Adds a note as addNote() does, in the voice chooseVoice() gives it, moving the first
+        voice's notes down first if it says to. Returns the voice it went in, or nothing if it
+        changed nothing.
+    */
+    std::optional<int> addNoteInItsVoice (Note);
+
+    /** Adds a rest as addRest() does, in the voice chooseVoice() gives it, as high as a pitch. */
+    std::optional<int> addRestInItsVoice (int part, Staff, int measure, double beat, double length, std::optional<music::Pitch>);
+
+    /** Adds a tuplet as addTuplet() does, in the voice chooseVoice() gives it, for its first note. */
+    std::optional<int> addTupletInItsVoice (Tuplet);
     static constexpr int initialMeasures = 4;
     static constexpr int initialParts = 2;
 
@@ -1190,8 +1228,27 @@ private:
     */
     void followKeyChange();
 
-    /** Lets go of ties whose notes aren't there any more, or don't follow one another now. */
+    /** Lets go of ties whose notes aren't there any more, or don't follow one another now,
+        after tidying the voices.
+    */
     void pruneTies();
+
+    /** Moves what's in a staff's second voice up into its first, wherever the first has nothing
+        while it lasts: a note, a tuplet or a rest written in. So a second voice is only where
+        it's needed, and goes once what it was under is taken out. A note tied from the second
+        voice stays with the one it's tied from.
+    */
+    void tidyVoices();
+
+    /** Moves the notes and tuplets in a staff's first voice that play during a stretch of a
+        measure, in 64ths, to its second, without saying so.
+    */
+    void moveFirstVoiceDown (int part, Staff, int measure, int from, int to);
+
+    /** Moves a staff's note, tuplet or rest written in, starting at a 64th of a measure, from one
+        voice to the other, with its ties and staccato.
+    */
+    static void moveToVoice (Measure&, Staff, int slot, int fromVoice, int toVoice);
 
     /** Takes out endings that aren't paired any more: a first ending that doesn't end with an end
         repeat, or doesn't have a second ending just after it, and a second ending without a first

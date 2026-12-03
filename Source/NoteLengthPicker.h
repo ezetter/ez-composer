@@ -14,8 +14,7 @@
     staccato on or off for the notes clicks add, whatever their length, and beside it, a tie
     turns tying notes on or off. After that, a little apart
     again, a tuplet button chooses tuplets in place of a length, from 2 to 10 notes, showing how
-    many and the length of their notes. Last, a little apart again, V1 and V2 choose which of a
-    staff's two voices clicks add notes to, one at a time.
+    many and the length of their notes.
 */
 class NoteLengthPicker final : public juce::Component
 {
@@ -66,15 +65,6 @@ public:
 
     /** Called when the tuplet button's clicked, e.g. to offer how many notes and their length. */
     std::function<void()> onTupletClicked;
-
-    /** Which of a staff's voices clicks add notes to: 0 for the first, 1 for the second */
-    int getVoice() const noexcept { return voice; }
-
-    /** Chooses a voice, without calling onVoiceChange. */
-    void setVoice (int);
-
-    /** Called when a voice button's clicked, with the voice it chooses. */
-    std::function<void (int voice)> onVoiceChange;
 
     /** The tuplet button, to show the lengths beside */
     juce::Component& getTupletButton() noexcept { return tupletButton; }
@@ -155,8 +145,6 @@ private:
     int tupletNotes = 3;
     bool choiceShown = true;
     TupletButton tupletButton { glyphs, tupletLength, tupletNotes };
-    std::array<controls::TileTextButton, 2> voiceButtons { controls::TileTextButton { "V1" }, controls::TileTextButton { "V2" } };
-    int voice = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (NoteLengthPicker)
 };

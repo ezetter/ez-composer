@@ -594,11 +594,6 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse)
     noteLengthPicker.onStaccatoChange = [this] (bool staccato) { setStaccato (staccato); };
     noteLengthPicker.onTieChange = [this] (bool tie) { setTie (tie); };
     noteLengthPicker.onTupletClicked = [this] { chooseTupletLength(); };
-    noteLengthPicker.onVoiceChange = [this] (int voice)
-    {
-        for (auto* view : getViews())
-            view->setVoice (voice);
-    };
     restLengthPicker.onChange = [this] (double beats) { setRestLength (beats, true); };
     dynamicPicker.onChange = [this] (std::optional<music::Marking> marking) { setMarking (marking); };
 
@@ -1595,7 +1590,6 @@ void MainComponent::configureView (StaffView& view)
     view.setNoteLength (addingRests ? restLengthPicker.getLength() : noteLengthPicker.getLength());
     view.setTuplet (noteLengthPicker.isTuplet() && ! addingRests ? std::optional (noteLengthPicker.getTupletLength()) : std::nullopt, noteLengthPicker.getTupletNotes());
     view.setStaccato (noteLengthPicker.isStaccato());
-    view.setVoice (noteLengthPicker.getVoice());
     view.setTying (noteLengthPicker.isTie(), selectedNote);
     view.setRests (addingRests);
 
@@ -3509,15 +3503,14 @@ void MainComponent::takeStepKeys()
             if (pitch.step >= 0 && stepChord.has_value() && ! stepChord->tupletNote
                 && juce::isPositiveAndBelow (part, score.getNumParts()) && ! score.chordUsesStaff (part, stepChord->measure, staff))
             {
-                // In the voice chosen
-                const auto voice = noteLengthPicker.getVoice();
-
+                // In the voice it goes in, from what's there, as a click puts it
                 if (addingRests)
-                    score.addRest (part, staff, stepChord->measure, stepChord->beat, stepChord->length, voice);
+                    score.addRestInItsVoice (part, staff, stepChord->measure, stepChord->beat, stepChord->length, pitch);
                 else
                 {
-                    const Note note { staff, stepChord->measure, stepChord->beat, pitch, part, stepChord->length, noteLengthPicker.isStaccato(), voice };
-                    score.addNote (note);
+                    Note note { staff, stepChord->measure, stepChord->beat, pitch, part, stepChord->length, noteLengthPicker.isStaccato() };
+                    note.voice = score.addNoteInItsVoice (note).value_or (0);
+                    const auto voice = note.voice;
                     stepNotes.push_back (note);
 
                     // With the tie on, it's tied to the same note in the step before, if that ends as it starts.
@@ -3596,7 +3589,7 @@ bool MainComponent::isTupletStepContinuing (int page) const
 {
     if (! stepTuplet.has_value() || stepTuplet->page != page || ! noteLengthPicker.isTuplet() || addingRests
         || stepTuplet->placed >= stepTuplet->tuplet.getNumNotes()
-        || stepTuplet->tuplet.part != activePart || stepTuplet->tuplet.voice != noteLengthPicker.getVoice()
+        || stepTuplet->tuplet.part != activePart
         || noteLengthPicker.getTupletNotes() != stepTuplet->tuplet.getNumNotes()
         || std::abs (playbackStarts[(size_t) page] - stepTuplet->next) > 1.0e-6)
         return false;
@@ -3635,8 +3628,7 @@ bool MainComponent::startTupletStep (int page, double start, Staff staff, music:
         // Its notes as long as chosen, or shorter, to fit in what's left of the measure, all
         // the first's pitch until they're played
         Tuplet tuplet { staff, measure, beat, activePart, chosen,
-                        std::vector<music::Pitch> ((size_t) noteLengthPicker.getTupletNotes(), pitch), noteLengthPicker.isStaccato(),
-                        noteLengthPicker.getVoice() };
+                        std::vector<music::Pitch> ((size_t) noteLengthPicker.getTupletNotes(), pitch), noteLengthPicker.isStaccato() };
 
         for (auto length : Score::tupletNoteLengths)
         {
@@ -3649,9 +3641,27 @@ bool MainComponent::startTupletStep (int page, double start, Staff staff, music:
                 break;
         }
 
-        if (beat + tuplet.getLength() > beatsPerMeasure + 1.0e-9
-            || (! score.addTuplet (tuplet) && score.getTuplet (tuplet.part, tuplet.staff, tuplet.measure, tuplet.beat, tuplet.voice) != tuplet))
+        if (beat + tuplet.getLength() > beatsPerMeasure + 1.0e-9)
             return false;
+
+        // In the voice it goes in, from what's there, or the one it's in already
+        if (const auto placedVoice = score.addTupletInItsVoice (tuplet))
+        {
+            tuplet.voice = *placedVoice;
+        }
+        else
+        {
+            auto there = false;
+
+            for (int each = 0; each < Score::numVoices && ! there; ++each)
+            {
+                tuplet.voice = each;
+                there = score.getTuplet (tuplet.part, tuplet.staff, tuplet.measure, tuplet.beat, each) == tuplet;
+            }
+
+            if (! there)
+                return false;
+        }
 
         stepTuplet = StepTuplet { tuplet, page, 0, start };
     }

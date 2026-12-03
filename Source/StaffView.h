@@ -62,12 +62,6 @@ public:
     */
     void setStaccato (bool);
 
-    /** Which of a staff's voices clicks add notes to: 0 for the first, 1 for the second. Where a
-        staff has anything in its second voice, the first's stems go up and the second's down.
-    */
-    void setVoice (int);
-    int getVoice() const noexcept { return voice; }
-
     /** Turns placing tuplets on, with their notes' length in beats (one of
         Score::tupletNoteLengths) and how many notes they have, or off, to go back to single notes.
         While it's on, a click starts a tuplet at the nearest beat, or step of its length if that's
@@ -325,6 +319,7 @@ public:
         double beat;
         double length = 1.0;
         int voice = 0;
+        std::optional<music::Pitch> height;     // how high it was put, for which voice it goes in
 
         bool operator== (const RestSpot& other) const
         {
@@ -666,8 +661,18 @@ private:
     /** What one of a staff's voices has in a measure, if it has anything there */
     const StaffContent* getVoiceContent (int measure, Staff, int voice) const;
 
-    /** A staff's voices in a measure, the one clicks add notes to first */
+    /** A staff's voices in a measure, the first first */
     std::vector<const StaffContent*> getVoicesAt (int measure, Staff) const;
+
+    /** Which voice a note goes in: the one it's written in, if it's there, on its line or space,
+        or else where a new note goes, from what's there already
+    */
+    int getVoiceFor (const Note&) const;
+
+    /** The voice a saved rhythm or scale starting at a point goes in: the first, replacing
+        what's there, unless only the second has something starting there
+    */
+    int getVoiceStartingAt (Staff, int measure, double beat) const;
 
     /** A note or chord laid out where it's drawn, its stems the way its voice has them */
     NoteLayout layOutEvent (const StaffEvent&, Staff, int measure, const StaffContent&) const;
@@ -903,7 +908,6 @@ private:
     bool active = false;
     double noteLength = 1.0;
     bool staccato = false;                          // whether the notes clicks add are staccato
-    int voice = 0;                                  // which of a staff's voices clicks add notes to
     std::optional<double> tupletNoteLength;        // placing tuplets of notes this long, in beats, rather than single notes
     int tupletNotes = 3;                            // with this many notes
     std::optional<TupletProgress> tupletProgress;
