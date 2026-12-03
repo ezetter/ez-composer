@@ -550,8 +550,14 @@ private:
     /** One of a staff's voices in a measure: the first, or the second, where it has one. */
     void drawVoice (juce::Graphics&, int measure, Staff, const StaffContent&) const;
 
-    /** How many lines and spaces up a voice's rest goes, sharing the staff, or down, for the second. */
-    static int getRestOffset (const StaffContent&, Duration);
+    /** How many lines and spaces up a voice's rest goes, sharing the staff, or down, for the
+        second: past the other voice's notes while it lasts.
+    */
+    int getRestOffset (int measure, Staff, const StaffContent&, const StaffEvent& rest) const;
+    int getRestOffset (const MeasureContent&, Staff, const StaffContent&, const StaffEvent& rest) const;
+
+    /** Where a rest written in is drawn, up and down, if it's shown */
+    std::optional<float> getWrittenRestY (const RestSpot&) const;
 
     /** Which of a staff's notes, given in order, share a beam. In a run of eighths and shorter
         notes, each starting as the one before ends, every four eighths in a row share a beam; the
@@ -582,7 +588,7 @@ private:
     void setHoverRest (std::optional<RestSpot>);
 
     /** The rest written on a staff near a point across a measure, if there is one: where it starts, as it's shown. */
-    std::optional<RestSpot> findWrittenRestAt (Staff, int measure, float x) const;
+    std::optional<RestSpot> findWrittenRestAt (Staff, int measure, float x, std::optional<float> y = {}) const;
 
     /** What a click with rests chosen does: adds one, or takes out the same one if it's there. */
     void clickRest (const RestSpot&);
@@ -659,6 +665,12 @@ private:
 
     /** What one of a staff's voices has in a measure, if it has anything there */
     const StaffContent* getVoiceContent (int measure, Staff, int voice) const;
+
+    /** A staff's voices in a measure, the one clicks add notes to first */
+    std::vector<const StaffContent*> getVoicesAt (int measure, Staff) const;
+
+    /** A note or chord laid out where it's drawn, its stems the way its voice has them */
+    NoteLayout layOutEvent (const StaffEvent&, Staff, int measure, const StaffContent&) const;
 
     /** Tells onPlaced where the notes starting at a point of a staff end, as they're shown. */
     void notifyPlaced (Staff, int measure, double beat, int voice = 0);
@@ -739,7 +751,7 @@ private:
     /** Where a note before a point in a measure, on a staff, ends, in beats, if it's still
         sounding at that point: the measure's end, if it lasts till then.
     */
-    std::optional<double> getHeldNoteEnd (Staff, int measure, double beat) const;
+    std::optional<double> getHeldNoteEnd (Staff, int measure, double beat, int voice = 0) const;
 
     /** Whether a measure has a Random chord with notes. */
     bool hasRandomChord (int measure, double beat) const;
@@ -831,7 +843,7 @@ private:
     /** The note dragged from, and so a tie can be drawn to wherever the mouse is, if it's one
         clicked into the staff, rather than a chord's.
     */
-    std::optional<Note> getTieableNoteAt (juce::Point<float>) const;
+    std::optional<Note> getTieableNoteAt (juce::Point<float>, std::optional<int> preferredVoice = {}) const;
 
     /** The note clicking at this point would add, on a grid of the nearest step of a length
         without its dot, though notes already there can be clicked wherever they start.
@@ -843,7 +855,7 @@ private:
         neither, C♯, E♭, F♯, G♯ or B♭. Unless chromatic, e.g. dragging a note or starting the
         scale or a rhythm, it's only ever the nearer line or space's note.
     */
-    std::optional<Note> getNoteAt (juce::Point<float>, double gridLength, bool chromatic = true) const;
+    std::optional<Note> getNoteAt (juce::Point<float>, double gridLength, bool chromatic = true, std::optional<int> voice = {}) const;
 
     /** The sharp or flat a line or space's note has at a point, as getNoteAt() gives it: a
         note's written there already, or else the key's.
@@ -873,7 +885,7 @@ private:
     bool isItemSelected (const WrittenItem&) const;
 
     /** Whether a rest shown at a point is, or is part of one that is. */
-    bool isRestSelected (Staff, int measure, double onset) const;
+    bool isRestSelected (Staff, int measure, double onset, int voice = 0) const;
 
     void drawPasteHint (juce::Graphics&) const;
     void drawItemMoveHint (juce::Graphics&) const;

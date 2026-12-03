@@ -2331,7 +2331,7 @@ void MainComponent::changeSelectedNoteLength (double beats)
         for (const auto& item : selection.items)
             if (item.kind == WrittenItem::Kind::note && score.hasItem (selection.part, item))
                 score.addNote ({ item.staff, item.measure, item.beat, item.pitch, selection.part, beats,
-                                 score.isStaccato (selection.part, item.staff, item.measure, item.beat, item.voice) });
+                                 score.isStaccato (selection.part, item.staff, item.measure, item.beat, item.voice), item.voice });
 
         history.endGesture();
 
