@@ -594,6 +594,11 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse)
     noteLengthPicker.onStaccatoChange = [this] (bool staccato) { setStaccato (staccato); };
     noteLengthPicker.onTieChange = [this] (bool tie) { setTie (tie); };
     noteLengthPicker.onTupletClicked = [this] { chooseTupletLength(); };
+    noteLengthPicker.onVoiceChange = [this] (int voice)
+    {
+        for (auto* view : getViews())
+            view->setVoice (voice);
+    };
     restLengthPicker.onChange = [this] (double beats) { setRestLength (beats, true); };
     dynamicPicker.onChange = [this] (std::optional<music::Marking> marking) { setMarking (marking); };
 
@@ -1590,6 +1595,7 @@ void MainComponent::configureView (StaffView& view)
     view.setNoteLength (addingRests ? restLengthPicker.getLength() : noteLengthPicker.getLength());
     view.setTuplet (noteLengthPicker.isTuplet() && ! addingRests ? std::optional (noteLengthPicker.getTupletLength()) : std::nullopt, noteLengthPicker.getTupletNotes());
     view.setStaccato (noteLengthPicker.isStaccato());
+    view.setVoice (noteLengthPicker.getVoice());
     view.setTying (noteLengthPicker.isTie(), selectedNote);
     view.setRests (addingRests);
 
@@ -2325,7 +2331,7 @@ void MainComponent::changeSelectedNoteLength (double beats)
         for (const auto& item : selection.items)
             if (item.kind == WrittenItem::Kind::note && score.hasItem (selection.part, item))
                 score.addNote ({ item.staff, item.measure, item.beat, item.pitch, selection.part, beats,
-                                 score.isStaccato (selection.part, item.staff, item.measure, item.beat) });
+                                 score.isStaccato (selection.part, item.staff, item.measure, item.beat, item.voice) });
 
         history.endGesture();
 
@@ -2342,7 +2348,7 @@ void MainComponent::changeSelectedNoteLength (double beats)
 
     auto changed = *selectedNote;
     changed.length = beats;
-    changed.staccato = score.isStaccato (changed.part, changed.staff, changed.measure, changed.beat);
+    changed.staccato = score.isStaccato (changed.part, changed.staff, changed.measure, changed.beat, changed.voice);
     score.addNote (changed);
 }
 
@@ -2376,7 +2382,7 @@ void MainComponent::setStaccato (bool staccato)
         }
         else
         {
-            score.setStaccato (note.part, note.staff, note.measure, note.beat, ! score.isStaccato (note.part, note.staff, note.measure, note.beat));
+            score.setStaccato (note.part, note.staff, note.measure, note.beat, ! score.isStaccato (note.part, note.staff, note.measure, note.beat, note.voice), note.voice);
         }
 
         return;
@@ -2663,7 +2669,7 @@ std::optional<std::pair<Tuplet, int>> MainComponent::getSelectedTupletNote() con
 
     const auto& note = *selectedNote;
 
-    if (const auto tuplet = score.getTuplet (note.part, note.staff, note.measure, note.beat))
+    if (const auto tuplet = score.getTuplet (note.part, note.staff, note.measure, note.beat, note.voice))
         for (int i = 0; i < tuplet->getNumNotes(); ++i)
             if (std::abs (tuplet->getNoteOnset (i) - note.beat) < 1.0e-9 && tuplet->pitches[(size_t) i] == note.pitch)
                 return std::pair { *tuplet, i };
@@ -2682,7 +2688,7 @@ void MainComponent::checkSelectedNote()
 
     if (there && ! getSelectedTupletNote().has_value())
     {
-        const auto& pitches = score.getNotes (note.part, note.staff, note.measure, note.beat);
+        const auto& pitches = score.getNotes (note.part, note.staff, note.measure, note.beat, note.voice);
         there = ! score.chordUsesStaff (note.part, note.measure, note.staff) && std::find (pitches.begin(), pitches.end(), note.pitch) != pitches.end();
     }
 
@@ -2723,11 +2729,11 @@ void MainComponent::moveSelectedNoteTo (int midiNote)
         return;
 
     Note moved { staff, note.measure, note.beat, pitch, note.part,
-                 score.getNoteLength (note.part, note.staff, note.measure, note.beat),
-                 score.isStaccato (note.part, note.staff, note.measure, note.beat) };
+                 score.getNoteLength (note.part, note.staff, note.measure, note.beat, note.voice),
+                 score.isStaccato (note.part, note.staff, note.measure, note.beat, note.voice), note.voice };
 
     history.beginGesture();
-    score.removeNote (note.part, note.staff, note.measure, note.beat, note.pitch);
+    score.removeNote (note.part, note.staff, note.measure, note.beat, note.pitch, note.voice);
     score.addNote (moved);
     history.endGesture();
 
@@ -2756,16 +2762,16 @@ void MainComponent::changeSelectedNotePitch (int semitones)
 
     // A note of its own stays on its staff.
     Note moved { note.staff, note.measure, note.beat, music::spellMidiNote (score.getKey(), midi), note.part,
-                 score.getNoteLength (note.part, note.staff, note.measure, note.beat),
-                 score.isStaccato (note.part, note.staff, note.measure, note.beat) };
+                 score.getNoteLength (note.part, note.staff, note.measure, note.beat, note.voice),
+                 score.isStaccato (note.part, note.staff, note.measure, note.beat, note.voice), note.voice };
 
     // Not onto a note of that pitch already there, which it would just disappear into
-    if (const auto& there = score.getNotes (moved.part, moved.staff, moved.measure, moved.beat);
+    if (const auto& there = score.getNotes (moved.part, moved.staff, moved.measure, moved.beat, moved.voice);
         std::find (there.begin(), there.end(), moved.pitch) != there.end())
         return;
 
     history.beginGesture();
-    score.removeNote (note.part, note.staff, note.measure, note.beat, note.pitch);
+    score.removeNote (note.part, note.staff, note.measure, note.beat, note.pitch, note.voice);
     score.addNote (moved);
     history.endGesture();
 
@@ -2788,16 +2794,16 @@ void MainComponent::moveSelectedNoteBy (int slots)
         return;
 
     Note moved { note.staff, at / slotsPerMeasure, (double) (at % slotsPerMeasure) / Score::slotsPerBeat, note.pitch, note.part,
-                 score.getNoteLength (note.part, note.staff, note.measure, note.beat),
-                 score.isStaccato (note.part, note.staff, note.measure, note.beat) };
+                 score.getNoteLength (note.part, note.staff, note.measure, note.beat, note.voice),
+                 score.isStaccato (note.part, note.staff, note.measure, note.beat, note.voice), note.voice };
 
     // Not onto a note of its pitch already there, which it would just disappear into
-    if (const auto& there = score.getNotes (moved.part, moved.staff, moved.measure, moved.beat);
+    if (const auto& there = score.getNotes (moved.part, moved.staff, moved.measure, moved.beat, moved.voice);
         std::find (there.begin(), there.end(), moved.pitch) != there.end())
         return;
 
     history.beginGesture();
-    score.removeNote (note.part, note.staff, note.measure, note.beat, note.pitch);
+    score.removeNote (note.part, note.staff, note.measure, note.beat, note.pitch, note.voice);
     score.addNote (moved);
     history.endGesture();
 
@@ -2814,9 +2820,9 @@ void MainComponent::deleteSelectedNote()
     const auto note = *selectedNote;
 
     if (getSelectedTupletNote().has_value())
-        score.removeTuplet (note.part, note.staff, note.measure, note.beat);
+        score.removeTuplet (note.part, note.staff, note.measure, note.beat, note.voice);
     else
-        score.removeNote (note.part, note.staff, note.measure, note.beat, note.pitch);
+        score.removeNote (note.part, note.staff, note.measure, note.beat, note.pitch, note.voice);
 
     selectNote ({});
 }
@@ -3595,7 +3601,7 @@ bool MainComponent::isTupletStepContinuing (int page) const
     // As long as it's still there, with as many notes as long: a note changed or a step undone
     // leaves it to go on with.
     const auto& tuplet = stepTuplet->tuplet;
-    const auto written = score.getTuplet (tuplet.part, tuplet.staff, tuplet.measure, tuplet.beat);
+    const auto written = score.getTuplet (tuplet.part, tuplet.staff, tuplet.measure, tuplet.beat, tuplet.voice);
     return written.has_value() && juce::exactlyEqual (written->beat, tuplet.beat) && written->getNumNotes() == tuplet.getNumNotes()
         && juce::exactlyEqual (written->noteLength, tuplet.noteLength);
 }
@@ -3608,7 +3614,7 @@ bool MainComponent::startTupletStep (int page, double start, Staff staff, music:
     {
         // Going on with the tuplet as it's written now, undone or changed as it may be
         auto& written = stepTuplet->tuplet;
-        written = *score.getTuplet (written.part, written.staff, written.measure, written.beat);
+        written = *score.getTuplet (written.part, written.staff, written.measure, written.beat, written.voice);
         written.pitches[(size_t) stepTuplet->placed] = pitch;
         score.addTuplet (written);
     }
@@ -3640,7 +3646,7 @@ bool MainComponent::startTupletStep (int page, double start, Staff staff, music:
         }
 
         if (beat + tuplet.getLength() > beatsPerMeasure + 1.0e-9
-            || (! score.addTuplet (tuplet) && score.getTuplet (tuplet.part, tuplet.staff, tuplet.measure, tuplet.beat) != tuplet))
+            || (! score.addTuplet (tuplet) && score.getTuplet (tuplet.part, tuplet.staff, tuplet.measure, tuplet.beat, tuplet.voice) != tuplet))
             return false;
 
         stepTuplet = StepTuplet { tuplet, page, 0, start };

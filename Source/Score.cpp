@@ -635,9 +635,10 @@ bool Score::putNote (const Note& note)
         return false;
 
     auto& measure = getMeasure (note.part, note.measure);
-    auto& staffNotes = measure.notes[(size_t) note.staff];
-    auto& lengths = measure.lengths[(size_t) note.staff];
-    auto& staccato = measure.staccato[(size_t) note.staff];
+    const auto lane = getLane (note.staff, note.voice);
+    auto& staffNotes = measure.notes[lane];
+    auto& lengths = measure.lengths[lane];
+    auto& staccato = measure.staccato[lane];
     auto& notes = staffNotes[(size_t) slot];
     const auto length = fitNoteLength (toSlot (note.length), slots - slot);
     const auto insertionPoint = std::lower_bound (notes.begin(), notes.end(), note.pitch, comesBefore);
@@ -647,8 +648,8 @@ bool Score::putNote (const Note& note)
         return false;
 
     // It takes the place of tuplets it plays during, and rests.
-    measure.removeTuplets (note.staff, slot, slot + length);
-    measure.clearRests (note.staff, slot, slot + length);
+    measure.removeTuplets (note.staff, slot, slot + length, note.voice);
+    measure.clearRests (note.staff, slot, slot + length, note.voice);
 
     // A longer note held over this point is cut short to end here, as long as a note can be.
     for (int earlier = 0; earlier < slot; ++earlier)
@@ -706,12 +707,12 @@ void Score::placeNotes (int part, const std::array<std::optional<juce::Range<int
     {
         const auto& note = placed.note;
 
-        if (! putNote (note) && ! hasNoteAt (part, note.staff, note.measure, note.beat, note.pitch.step))
+        if (! putNote (note) && ! hasNoteAt (part, note.staff, note.measure, note.beat, note.pitch.step, note.voice))
             continue;
 
         if (placed.tiedToNext)
         {
-            auto& ties = getMeasure (part, note.measure).ties[(size_t) note.staff][(size_t) toSlot (note.beat)];
+            auto& ties = getMeasure (part, note.measure).ties[getLane (note.staff, note.voice)][(size_t) toSlot (note.beat)];
 
             if (std::find (ties.begin(), ties.end(), note.pitch) == ties.end())
                 ties.push_back (note.pitch);
@@ -722,9 +723,10 @@ void Score::placeNotes (int part, const std::array<std::optional<juce::Range<int
     sendSynchronousChangeMessage();
 }
 
-void Score::clearStretch (int part, Staff staff, juce::Range<int> span)
+void Score::clearStretch (int part, Staff staff, juce::Range<int> span, int voice)
 {
     const auto slotsPerMeasure = getSlotsPerMeasure();
+    const auto lane = getLane (staff, voice);
 
     for (auto at = span.getStart(); at < span.getEnd(); ++at)
     {
@@ -734,12 +736,12 @@ void Score::clearStretch (int part, Staff staff, juce::Range<int> span)
             continue;
 
         auto& m = getMeasure (part, measure);
-        m.notes[(size_t) staff][(size_t) slot].clear();
-        m.ties[(size_t) staff][(size_t) slot].clear();
-        m.lengths[(size_t) staff][(size_t) slot] = slotsPerBeat;
-        m.staccato[(size_t) staff][(size_t) slot] = false;
-        m.tuplets[(size_t) staff][(size_t) slot].reset();
-        m.rests[(size_t) staff][(size_t) slot] = 0;
+        m.notes[lane][(size_t) slot].clear();
+        m.ties[lane][(size_t) slot].clear();
+        m.lengths[lane][(size_t) slot] = slotsPerBeat;
+        m.staccato[lane][(size_t) slot] = false;
+        m.tuplets[lane][(size_t) slot].reset();
+        m.rests[lane][(size_t) slot] = 0;
     }
 
     // A note held over into it ends where it starts, as long as a note can be, and a tuplet
@@ -748,12 +750,12 @@ void Score::clearStretch (int part, Staff staff, juce::Range<int> span)
         juce::isPositiveAndBelow (measure, getNumMeasures()) && ! chordUsesStaff (part, measure, staff))
     {
         auto& m = getMeasure (part, measure);
-        m.removeTuplets (staff, start, start + 1);
-        m.clearRests (staff, start, start + 1);
+        m.removeTuplets (staff, start, start + 1, voice);
+        m.clearRests (staff, start, start + 1, voice);
 
         for (int earlier = 0; earlier < start; ++earlier)
-            if (! m.notes[(size_t) staff][(size_t) earlier].empty() && earlier + m.lengths[(size_t) staff][(size_t) earlier] > start)
-                m.lengths[(size_t) staff][(size_t) earlier] = fitNoteLength (start - earlier, start - earlier);
+            if (! m.notes[lane][(size_t) earlier].empty() && earlier + m.lengths[lane][(size_t) earlier] > start)
+                m.lengths[lane][(size_t) earlier] = fitNoteLength (start - earlier, start - earlier);
     }
 }
 
@@ -767,7 +769,7 @@ bool Score::hasItem (int part, const WrittenItem& item) const
         return false;
 
     const auto& measure = getMeasure (part, item.measure);
-    const auto s = (size_t) item.staff;
+    const auto s = getLane (item.staff, item.voice);
 
     switch (item.kind)
     {
@@ -822,7 +824,7 @@ Passage Score::getPassage (int part, const std::vector<WrittenItem>& items) cons
 
         const auto& measure = getMeasure (part, item->measure);
         const auto slot = toSlot (item->beat);
-        const auto s = (size_t) item->staff;
+        const auto s = getLane (item->staff, item->voice);
         const auto at = item->measure * slotsPerMeasure + slot;
         auto length = 0;
 
@@ -834,12 +836,13 @@ Passage Score::getPassage (int part, const std::vector<WrittenItem>& items) cons
                 length = fitNoteLength (measure.lengths[s][(size_t) slot], slotsPerMeasure - slot);
                 auto tied = false;
 
-                if (isTied (part, item->staff, item->measure, item->beat, item->pitch))
-                    if (const auto next = getFollowingSlot (part, item->staff, item->measure, slot))
+                if (isTied (part, item->staff, item->measure, item->beat, item->pitch, item->voice))
+                    if (const auto next = getFollowingSlot (part, item->staff, item->measure, slot, item->voice))
                         tied = std::find (items.begin(), items.end(),
-                                          WrittenItem { WrittenItem::Kind::note, item->staff, next->first, toBeats (next->second), item->pitch }) != items.end();
+                                          WrittenItem { WrittenItem::Kind::note, item->staff, next->first, toBeats (next->second), item->pitch,
+                                                        0.0, item->voice }) != items.end();
 
-                passage.notes.push_back ({ item->staff, at, length, item->pitch, measure.staccato[s][(size_t) slot], tied });
+                passage.notes.push_back ({ item->staff, at, length, item->pitch, measure.staccato[s][(size_t) slot], tied, item->voice });
                 break;
             }
 
@@ -848,12 +851,12 @@ Passage Score::getPassage (int part, const std::vector<WrittenItem>& items) cons
                 if (measure.rests[s][(size_t) slot] > 0)
                 {
                     length = fitNoteLength (measure.rests[s][(size_t) slot], slotsPerMeasure - slot);
-                    passage.rests.push_back ({ item->staff, at, length });
+                    passage.rests.push_back ({ item->staff, at, length, true, item->voice });
                 }
                 else
                 {
                     length = toSlot (item->length);
-                    passage.rests.push_back ({ item->staff, at, length, false });
+                    passage.rests.push_back ({ item->staff, at, length, false, item->voice });
                 }
 
                 break;
@@ -862,7 +865,7 @@ Passage Score::getPassage (int part, const std::vector<WrittenItem>& items) cons
             {
                 const auto& tuplet = *measure.tuplets[s][(size_t) slot];
                 length = tuplet.getLength();
-                passage.tuplets.push_back ({ item->staff, at, tuplet.noteLength, tuplet.pitches, tuplet.staccato });
+                passage.tuplets.push_back ({ item->staff, at, tuplet.noteLength, tuplet.pitches, tuplet.staccato, item->voice });
                 break;
             }
         }
@@ -955,7 +958,7 @@ void Score::removeItems (int part, const std::vector<WrittenItem>& items)
 
         auto& measure = getMeasure (part, item.measure);
         const auto slot = (size_t) toSlot (item.beat);
-        const auto s = (size_t) item.staff;
+        const auto s = getLane (item.staff, item.voice);
 
         switch (item.kind)
         {
@@ -1002,16 +1005,17 @@ std::vector<WrittenItem> Score::writePassage (int part, const Passage& passage, 
         repeats.emplace_back();
     }
 
-    // Nothing left in the way on the staves it has anything on
-    std::array<bool, 2> used {};
+    // Nothing left in the way in the staves' voices it has anything in
+    std::array<bool, numLanes> used {};
 
-    for (const auto& note : passage.notes)   used[(size_t) note.staff] = true;
-    for (const auto& rest : passage.rests)   used[(size_t) rest.staff] = true;
-    for (const auto& tuplet : passage.tuplets) used[(size_t) tuplet.staff] = true;
+    for (const auto& note : passage.notes)   used[getLane (note.staff, note.voice)] = true;
+    for (const auto& rest : passage.rests)   used[getLane (rest.staff, rest.voice)] = true;
+    for (const auto& tuplet : passage.tuplets) used[getLane (tuplet.staff, tuplet.voice)] = true;
 
-    for (auto staff : { Staff::treble, Staff::bass })
-        if (used[(size_t) staff])
-            clearStretch (part, staff, { start, start + passage.length });
+    for (int voice = 0; voice < numVoices; ++voice)
+        for (auto staff : { Staff::treble, Staff::bass })
+            if (used[getLane (staff, voice)])
+                clearStretch (part, staff, { start, start + passage.length }, voice);
 
     const auto locate = [&] (int at) { return std::pair { at / slotsPerMeasure, at % slotsPerMeasure }; };
 
@@ -1024,8 +1028,8 @@ std::vector<WrittenItem> Score::writePassage (int part, const Passage& passage, 
         if (slot + notes.getLength() > slotsPerMeasure || chordUsesStaff (part, m, tuplet.staff))
             continue;
 
-        getMeasure (part, m).tuplets[(size_t) tuplet.staff][(size_t) slot] = notes;
-        written.push_back ({ WrittenItem::Kind::tuplet, tuplet.staff, m, toBeats (slot) });
+        getMeasure (part, m).tuplets[getLane (tuplet.staff, tuplet.voice)][(size_t) slot] = notes;
+        written.push_back ({ WrittenItem::Kind::tuplet, tuplet.staff, m, toBeats (slot), {}, 0.0, tuplet.voice });
     }
 
     // Rests and notes going over a barline go on in the next measure, the notes tied.
@@ -1039,9 +1043,9 @@ std::vector<WrittenItem> Score::writePassage (int part, const Passage& passage, 
             if (! chordUsesStaff (part, m, rest.staff))
             {
                 if (rest.written)
-                    getMeasure (part, m).rests[(size_t) rest.staff][(size_t) slot] = piece;
+                    getMeasure (part, m).rests[getLane (rest.staff, rest.voice)][(size_t) slot] = piece;
 
-                written.push_back ({ WrittenItem::Kind::rest, rest.staff, m, toBeats (slot), {}, rest.written ? 0.0 : toBeats (piece) });
+                written.push_back ({ WrittenItem::Kind::rest, rest.staff, m, toBeats (slot), {}, rest.written ? 0.0 : toBeats (piece), rest.voice });
             }
 
             at += piece;
@@ -1056,18 +1060,18 @@ std::vector<WrittenItem> Score::writePassage (int part, const Passage& passage, 
             const auto [m, slot] = locate (at);
             const auto piece = fitNoteLength (remaining, slotsPerMeasure - slot);
 
-            if (putNote ({ note.staff, m, toBeats (slot), note.pitch, part, toBeats (piece), note.staccato })
-                || hasNoteAt (part, note.staff, m, toBeats (slot), note.pitch.step))
+            if (putNote ({ note.staff, m, toBeats (slot), note.pitch, part, toBeats (piece), note.staccato, note.voice })
+                || hasNoteAt (part, note.staff, m, toBeats (slot), note.pitch.step, note.voice))
             {
                 if (remaining > piece || note.tiedToNext)
                 {
-                    auto& ties = getMeasure (part, m).ties[(size_t) note.staff][(size_t) slot];
+                    auto& ties = getMeasure (part, m).ties[getLane (note.staff, note.voice)][(size_t) slot];
 
                     if (std::find (ties.begin(), ties.end(), note.pitch) == ties.end())
                         ties.push_back (note.pitch);
                 }
 
-                written.push_back ({ WrittenItem::Kind::note, note.staff, m, toBeats (slot), note.pitch });
+                written.push_back ({ WrittenItem::Kind::note, note.staff, m, toBeats (slot), note.pitch, 0.0, note.voice });
             }
 
             at += piece;
@@ -1092,23 +1096,23 @@ int Score::fitNoteLength (int slots, int room)
     return 1;
 }
 
-const std::vector<music::Pitch>& Score::getNotes (int part, Staff staff, int measure, double beat) const
+const std::vector<music::Pitch>& Score::getNotes (int part, Staff staff, int measure, double beat, int voice) const
 {
-    return getMeasure (part, measure).notes[(size_t) staff][(size_t) toSlot (beat)];
+    return getMeasure (part, measure).notes[getLane (staff, voice)][(size_t) toSlot (beat)];
 }
 
-double Score::getNoteLength (int part, Staff staff, int measure, double beat) const
+double Score::getNoteLength (int part, Staff staff, int measure, double beat, int voice) const
 {
-    return toBeats (getMeasure (part, measure).lengths[(size_t) staff][(size_t) toSlot (beat)]);
+    return toBeats (getMeasure (part, measure).lengths[getLane (staff, voice)][(size_t) toSlot (beat)]);
 }
 
-bool Score::isStaccato (int part, Staff staff, int measure, double beat) const
+bool Score::isStaccato (int part, Staff staff, int measure, double beat, int voice) const
 {
     const auto slot = toSlot (beat);
-    return juce::isPositiveAndBelow (slot, maxSlotsPerMeasure) && getMeasure (part, measure).staccato[(size_t) staff][(size_t) slot];
+    return juce::isPositiveAndBelow (slot, maxSlotsPerMeasure) && getMeasure (part, measure).staccato[getLane (staff, voice)][(size_t) slot];
 }
 
-bool Score::setStaccato (int part, Staff staff, int measure, double beat, bool shouldBeStaccato)
+bool Score::setStaccato (int part, Staff staff, int measure, double beat, bool shouldBeStaccato, int voice)
 {
     const auto slot = toSlot (beat);
 
@@ -1116,9 +1120,9 @@ bool Score::setStaccato (int part, Staff staff, int measure, double beat, bool s
         return false;
 
     auto& target = getMeasure (part, measure);
-    auto& staccato = target.staccato[(size_t) staff][(size_t) slot];
+    auto& staccato = target.staccato[getLane (staff, voice)][(size_t) slot];
 
-    if (target.notes[(size_t) staff][(size_t) slot].empty() || staccato == shouldBeStaccato)
+    if (target.notes[getLane (staff, voice)][(size_t) slot].empty() || staccato == shouldBeStaccato)
         return false;
 
     staccato = shouldBeStaccato;
@@ -1127,11 +1131,11 @@ bool Score::setStaccato (int part, Staff staff, int measure, double beat, bool s
 }
 
 //==============================================================================
-std::optional<std::pair<int, int>> Score::getFollowingSlot (int part, Staff staff, int measure, int slot) const
+std::optional<std::pair<int, int>> Score::getFollowingSlot (int part, Staff staff, int measure, int slot, int voice) const
 {
     // As long as the notes are shown: as added, or as fits in the measure.
     const auto slots = getSlotsPerMeasure();
-    const auto length = fitNoteLength (getMeasure (part, measure).lengths[(size_t) staff][(size_t) slot], slots - slot);
+    const auto length = fitNoteLength (getMeasure (part, measure).lengths[getLane (staff, voice)][(size_t) slot], slots - slot);
 
     if (slot + length < slots)
         return std::pair { measure, slot + length };
@@ -1142,37 +1146,37 @@ std::optional<std::pair<int, int>> Score::getFollowingSlot (int part, Staff staf
     return {};
 }
 
-std::optional<std::pair<int, double>> Score::getFollowingBeat (int part, Staff staff, int measure, double beat) const
+std::optional<std::pair<int, double>> Score::getFollowingBeat (int part, Staff staff, int measure, double beat, int voice) const
 {
-    if (const auto next = getFollowingSlot (part, staff, measure, toSlot (beat)))
+    if (const auto next = getFollowingSlot (part, staff, measure, toSlot (beat), voice))
         return std::pair { next->first, toBeats (next->second) };
 
     return {};
 }
 
-bool Score::isTied (int part, Staff staff, int measure, double beat, music::Pitch pitch) const
+bool Score::isTied (int part, Staff staff, int measure, double beat, music::Pitch pitch, int voice) const
 {
     const auto slot = toSlot (beat);
 
     if (slot >= getSlotsPerMeasure())
         return false;
 
-    const auto& ties = getMeasure (part, measure).ties[(size_t) staff][(size_t) slot];
+    const auto& ties = getMeasure (part, measure).ties[getLane (staff, voice)][(size_t) slot];
 
     if (std::find (ties.begin(), ties.end(), pitch) == ties.end())
         return false;
 
-    const auto& notes = getNotes (part, staff, measure, beat);
-    const auto next = getFollowingSlot (part, staff, measure, slot);
+    const auto& notes = getNotes (part, staff, measure, beat, voice);
+    const auto next = getFollowingSlot (part, staff, measure, slot, voice);
 
     if (std::find (notes.begin(), notes.end(), pitch) == notes.end() || ! next.has_value())
         return false;
 
-    const auto& nextNotes = getMeasure (part, next->first).notes[(size_t) staff][(size_t) next->second];
+    const auto& nextNotes = getMeasure (part, next->first).notes[getLane (staff, voice)][(size_t) next->second];
     return std::find (nextNotes.begin(), nextNotes.end(), pitch) != nextNotes.end();
 }
 
-bool Score::toggleTie (int part, Staff staff, int measure, double beat, int otherMeasure, double otherBeat, music::Pitch pitch)
+bool Score::toggleTie (int part, Staff staff, int measure, double beat, int otherMeasure, double otherBeat, music::Pitch pitch, int voice)
 {
     auto slot = toSlot (beat), otherSlot = toSlot (otherBeat);
 
@@ -1183,15 +1187,15 @@ bool Score::toggleTie (int part, Staff staff, int measure, double beat, int othe
         std::swap (slot, otherSlot);
     }
 
-    const auto& notes = getMeasure (part, measure).notes[(size_t) staff][(size_t) slot];
-    const auto& otherNotes = getMeasure (part, otherMeasure).notes[(size_t) staff][(size_t) otherSlot];
+    const auto& notes = getMeasure (part, measure).notes[getLane (staff, voice)][(size_t) slot];
+    const auto& otherNotes = getMeasure (part, otherMeasure).notes[getLane (staff, voice)][(size_t) otherSlot];
 
     if (std::find (notes.begin(), notes.end(), pitch) == notes.end()
         || std::find (otherNotes.begin(), otherNotes.end(), pitch) == otherNotes.end()
-        || getFollowingSlot (part, staff, measure, slot) != std::optional<std::pair<int, int>> ({ otherMeasure, otherSlot }))
+        || getFollowingSlot (part, staff, measure, slot, voice) != std::optional<std::pair<int, int>> ({ otherMeasure, otherSlot }))
         return false;
 
-    auto& ties = getMeasure (part, measure).ties[(size_t) staff][(size_t) slot];
+    auto& ties = getMeasure (part, measure).ties[getLane (staff, voice)][(size_t) slot];
 
     if (std::erase (ties, pitch) == 0)
         ties.push_back (pitch);
@@ -1205,12 +1209,13 @@ void Score::pruneTies()
     // Notes a shorter time signature hides keep their ties, for when they're back.
     for (int part = 0; part < getNumParts(); ++part)
         for (int measure = 0; measure < getNumMeasures(); ++measure)
-            for (auto staff : { Staff::treble, Staff::bass })
-                for (int slot = 0; slot < getSlotsPerMeasure(); ++slot)
-                {
-                    auto& ties = getMeasure (part, measure).ties[(size_t) staff][(size_t) slot];
-                    std::erase_if (ties, [&] (const music::Pitch& pitch) { return ! isTied (part, staff, measure, toBeats (slot), pitch); });
-                }
+            for (int voice = 0; voice < numVoices; ++voice)
+                for (auto staff : { Staff::treble, Staff::bass })
+                    for (int slot = 0; slot < getSlotsPerMeasure(); ++slot)
+                    {
+                        auto& ties = getMeasure (part, measure).ties[getLane (staff, voice)][(size_t) slot];
+                        std::erase_if (ties, [&] (const music::Pitch& pitch) { return ! isTied (part, staff, measure, toBeats (slot), pitch, voice); });
+                    }
 }
 
 bool Score::addTuplet (const Tuplet& tuplet)
@@ -1227,7 +1232,7 @@ bool Score::addTuplet (const Tuplet& tuplet)
         return false;
 
     auto& measure = getMeasure (tuplet.part, tuplet.measure);
-    const auto staff = (size_t) tuplet.staff;
+    const auto staff = getLane (tuplet.staff, tuplet.voice);
     const Measure::TupletNotes written { noteLength, tuplet.pitches, tuplet.staccato };
 
     if (measure.tuplets[staff][(size_t) slot] == written)
@@ -1246,8 +1251,8 @@ bool Score::addTuplet (const Tuplet& tuplet)
         if (! measure.notes[staff][(size_t) earlier].empty() && earlier + measure.lengths[staff][(size_t) earlier] > slot)
             measure.lengths[staff][(size_t) earlier] = fitNoteLength (slot - earlier, slot - earlier);
 
-    measure.removeTuplets (tuplet.staff, slot, slot + length);
-    measure.clearRests (tuplet.staff, slot, slot + length);
+    measure.removeTuplets (tuplet.staff, slot, slot + length, tuplet.voice);
+    measure.clearRests (tuplet.staff, slot, slot + length, tuplet.voice);
     measure.tuplets[staff][(size_t) slot] = written;
 
     pruneTies();
@@ -1255,44 +1260,44 @@ bool Score::addTuplet (const Tuplet& tuplet)
     return true;
 }
 
-std::vector<Tuplet> Score::getTuplets (int part, Staff staff, int measure) const
+std::vector<Tuplet> Score::getTuplets (int part, Staff staff, int measure, int voice) const
 {
     std::vector<Tuplet> found;
     const auto& target = getMeasure (part, measure);
 
     for (int slot = 0; slot < getSlotsPerMeasure(); ++slot)
-        if (const auto& written = target.tuplets[(size_t) staff][(size_t) slot];
+        if (const auto& written = target.tuplets[getLane (staff, voice)][(size_t) slot];
             written.has_value() && slot + written->getLength() <= getSlotsPerMeasure())
-            found.push_back ({ staff, measure, toBeats (slot), part, toBeats (written->noteLength), written->pitches, written->staccato });
+            found.push_back ({ staff, measure, toBeats (slot), part, toBeats (written->noteLength), written->pitches, written->staccato, voice });
 
     return found;
 }
 
-std::optional<Tuplet> Score::getTuplet (int part, Staff staff, int measure, double beat) const
+std::optional<Tuplet> Score::getTuplet (int part, Staff staff, int measure, double beat, int voice) const
 {
     if (! juce::isPositiveAndBelow (measure, getNumMeasures()))
         return {};
 
-    for (const auto& tuplet : getTuplets (part, staff, measure))
+    for (const auto& tuplet : getTuplets (part, staff, measure, voice))
         if (beat >= tuplet.beat - 1.0e-9 && beat < tuplet.beat + tuplet.getLength() - 1.0e-9)
             return tuplet;
 
     return {};
 }
 
-bool Score::removeTuplet (int part, Staff staff, int measure, double beat)
+bool Score::removeTuplet (int part, Staff staff, int measure, double beat, int voice)
 {
-    const auto tuplet = getTuplet (part, staff, measure, beat);
+    const auto tuplet = getTuplet (part, staff, measure, beat, voice);
 
     if (! tuplet.has_value())
         return false;
 
-    getMeasure (part, measure).tuplets[(size_t) staff][(size_t) toSlot (tuplet->beat)].reset();
+    getMeasure (part, measure).tuplets[getLane (staff, voice)][(size_t) toSlot (tuplet->beat)].reset();
     sendSynchronousChangeMessage();
     return true;
 }
 
-bool Score::addRest (int part, Staff staff, int measure, double beat, double restLength)
+bool Score::addRest (int part, Staff staff, int measure, double beat, double restLength, int voice)
 {
     const auto slot = toSlot (beat);
     const auto slots = getSlotsPerMeasure();
@@ -1302,7 +1307,7 @@ bool Score::addRest (int part, Staff staff, int measure, double beat, double res
         return false;
 
     auto& target = getMeasure (part, measure);
-    const auto s = (size_t) staff;
+    const auto s = getLane (staff, voice);
     const auto length = fitNoteLength (toSlot (restLength), slots - slot);
 
     if (target.rests[s][(size_t) slot] == length)
@@ -1322,8 +1327,8 @@ bool Score::addRest (int part, Staff staff, int measure, double beat, double res
         if (! target.notes[s][(size_t) earlier].empty() && earlier + target.lengths[s][(size_t) earlier] > slot)
             target.lengths[s][(size_t) earlier] = fitNoteLength (slot - earlier, slot - earlier);
 
-    target.removeTuplets (staff, slot, slot + length);
-    target.clearRests (staff, slot, slot + length);
+    target.removeTuplets (staff, slot, slot + length, voice);
+    target.clearRests (staff, slot, slot + length, voice);
     target.rests[s][(size_t) slot] = length;
 
     pruneTies();
@@ -1331,7 +1336,7 @@ bool Score::addRest (int part, Staff staff, int measure, double beat, double res
     return true;
 }
 
-std::optional<double> Score::getRestLength (int part, Staff staff, int measure, double beat) const
+std::optional<double> Score::getRestLength (int part, Staff staff, int measure, double beat, int voice) const
 {
     const auto slot = toSlot (beat);
 
@@ -1339,41 +1344,41 @@ std::optional<double> Score::getRestLength (int part, Staff staff, int measure, 
         || ! juce::isPositiveAndBelow (slot, maxSlotsPerMeasure))
         return {};
 
-    if (const auto length = getMeasure (part, measure).rests[(size_t) staff][(size_t) slot]; length > 0)
+    if (const auto length = getMeasure (part, measure).rests[getLane (staff, voice)][(size_t) slot]; length > 0)
         return toBeats (length);
 
     return {};
 }
 
-bool Score::removeRest (int part, Staff staff, int measure, double beat)
+bool Score::removeRest (int part, Staff staff, int measure, double beat, int voice)
 {
-    if (! getRestLength (part, staff, measure, beat).has_value())
+    if (! getRestLength (part, staff, measure, beat, voice).has_value())
         return false;
 
-    getMeasure (part, measure).rests[(size_t) staff][(size_t) toSlot (beat)] = 0;
+    getMeasure (part, measure).rests[getLane (staff, voice)][(size_t) toSlot (beat)] = 0;
     sendSynchronousChangeMessage();
     return true;
 }
 
-bool Score::hasNoteAt (int part, Staff staff, int measure, double beat, int step) const
+bool Score::hasNoteAt (int part, Staff staff, int measure, double beat, int step, int voice) const
 {
-    const auto& notes = getNotes (part, staff, measure, beat);
+    const auto& notes = getNotes (part, staff, measure, beat, voice);
     return std::any_of (notes.begin(), notes.end(), [step] (const music::Pitch& pitch) { return pitch.step == step; });
 }
 
-bool Score::removeNote (int part, Staff staff, int measure, double beat, music::Pitch pitch)
+bool Score::removeNote (int part, Staff staff, int measure, double beat, music::Pitch pitch, int voice)
 {
     const auto slot = (size_t) toSlot (beat);
     auto& target = getMeasure (part, measure);
-    auto& notes = target.notes[(size_t) staff][slot];
+    auto& notes = target.notes[getLane (staff, voice)][slot];
 
     if (std::erase (notes, pitch) == 0)
         return false;
 
     if (notes.empty())
     {
-        target.lengths[(size_t) staff][slot] = slotsPerBeat;
-        target.staccato[(size_t) staff][slot] = false;
+        target.lengths[getLane (staff, voice)][slot] = slotsPerBeat;
+        target.staccato[getLane (staff, voice)][slot] = false;
     }
 
     pruneTies();
@@ -1381,19 +1386,19 @@ bool Score::removeNote (int part, Staff staff, int measure, double beat, music::
     return true;
 }
 
-bool Score::removeNotesAt (int part, Staff staff, int measure, double beat, int step)
+bool Score::removeNotesAt (int part, Staff staff, int measure, double beat, int step, int voice)
 {
     const auto slot = (size_t) toSlot (beat);
     auto& target = getMeasure (part, measure);
-    auto& notes = target.notes[(size_t) staff][slot];
+    auto& notes = target.notes[getLane (staff, voice)][slot];
 
     if (std::erase_if (notes, [step] (const music::Pitch& pitch) { return pitch.step == step; }) == 0)
         return false;
 
     if (notes.empty())
     {
-        target.lengths[(size_t) staff][slot] = slotsPerBeat;
-        target.staccato[(size_t) staff][slot] = false;
+        target.lengths[getLane (staff, voice)][slot] = slotsPerBeat;
+        target.staccato[getLane (staff, voice)][slot] = false;
     }
 
     pruneTies();
@@ -2049,10 +2054,17 @@ bool Score::chordsWouldReplace (int part, int firstMeasure, int count, Staff sta
     const auto bothStaves = getAlternateStaff (part) != music::AlternateStaff::none;
     const auto hasNotes = [] (const Measure& m, Staff s)
     {
-        const auto& slots = m.notes[(size_t) s];
-        const auto& tuplets = m.tuplets[(size_t) s];
-        return std::any_of (slots.begin(), slots.end(), [] (const std::vector<music::Pitch>& pitches) { return ! pitches.empty(); })
-            || std::any_of (tuplets.begin(), tuplets.end(), [] (const auto& tuplet) { return tuplet.has_value(); });
+        for (int voice = 0; voice < numVoices; ++voice)
+        {
+            const auto& slots = m.notes[getLane (s, voice)];
+            const auto& tuplets = m.tuplets[getLane (s, voice)];
+
+            if (std::any_of (slots.begin(), slots.end(), [] (const std::vector<music::Pitch>& pitches) { return ! pitches.empty(); })
+                || std::any_of (tuplets.begin(), tuplets.end(), [] (const auto& tuplet) { return tuplet.has_value(); }))
+                return true;
+        }
+
+        return false;
     };
 
     for (auto measure = juce::jmax (0, firstMeasure); measure < juce::jmin (getNumMeasures(), firstMeasure + count); ++measure)
@@ -2080,13 +2092,14 @@ void Score::replaceChordWithNotes (int part, int measure, const std::vector<Note
         if (! juce::isPositiveAndBelow (slot, getSlotsPerMeasure()))
             continue;
 
-        auto& pitches = target.notes[(size_t) note.staff][(size_t) slot];
+        const auto lane = getLane (note.staff, note.voice);
+        auto& pitches = target.notes[lane][(size_t) slot];
 
         if (std::find (pitches.begin(), pitches.end(), note.pitch) == pitches.end())
             pitches.insert (std::lower_bound (pitches.begin(), pitches.end(), note.pitch, comesBefore), note.pitch);
 
-        target.lengths[(size_t) note.staff][(size_t) slot] = fitNoteLength (toSlot (note.length), getSlotsPerMeasure() - slot);
-        target.staccato[(size_t) note.staff][(size_t) slot] = note.staccato;
+        target.lengths[lane][(size_t) slot] = fitNoteLength (toSlot (note.length), getSlotsPerMeasure() - slot);
+        target.staccato[lane][(size_t) slot] = note.staccato;
     }
 
     pruneTies();
@@ -2303,12 +2316,28 @@ bool Score::isMeasureEmpty (int measure) const
                 if (! staff[(size_t) slot].empty())
                     return false;
 
-        for (auto staff : { Staff::treble, Staff::bass })
-            if (! getTuplets (part, staff, measure).empty())
-                return false;
+        for (int voice = 0; voice < numVoices; ++voice)
+            for (auto staff : { Staff::treble, Staff::bass })
+                if (! getTuplets (part, staff, measure, voice).empty())
+                    return false;
     }
 
     return true;
+}
+
+bool Score::hasSecondVoice (int part, Staff staff, int measure) const
+{
+    if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (measure, getNumMeasures()))
+        return false;
+
+    const auto& target = getMeasure (part, measure);
+    const auto lane = getLane (staff, 1);
+
+    for (int slot = 0; slot < getSlotsPerMeasure(); ++slot)
+        if (! target.notes[lane][(size_t) slot].empty() || target.rests[lane][(size_t) slot] > 0)
+            return true;
+
+    return ! getTuplets (part, staff, measure, 1).empty();
 }
 
 bool Score::isPartEmpty (int part) const
@@ -2492,7 +2521,7 @@ namespace
     // 28: chords lasting half a measure, two to a measure
     // 29: chords lasting a third of a 3/4 measure, three to a measure
     // 30: chords lasting a quarter of a 4/4 measure, four to a measure
-    constexpr int formatVersion = 30;
+    constexpr int formatVersion = 31;
 
     juce::var notesToJSON (const std::vector<music::KeyboardNote>& notes)
     {
@@ -2853,12 +2882,23 @@ juce::var Score::toJSON (bool withPartIds) const
     {
         auto* measureObject = new juce::DynamicObject();
 
-        // By 64th note, every one kept, including ones hidden by a shorter time signature
+        // By 64th note, every one kept, including ones hidden by a shorter time signature. A
+        // staff's second voice, in scores from version 31, only where it has anything.
+        for (int voice = 0; voice < numVoices; ++voice)
         for (auto staff : { Staff::treble, Staff::bass })
         {
+            const auto lane = getLane (staff, voice);
+            const auto key = [&] (const char* suffix)
+            {
+                return juce::Identifier (juce::String (staff == Staff::treble ? "treble" : "bass") + (voice > 0 ? "2" : "") + suffix);
+            };
+
+            if (voice > 0 && ! measure.hasAnythingIn (lane))
+                continue;
+
             juce::Array<juce::var> beats;
 
-            for (const auto& notes : measure.notes[(size_t) staff])
+            for (const auto& notes : measure.notes[lane])
             {
                 juce::Array<juce::var> pitches;
 
@@ -2868,20 +2908,20 @@ juce::var Score::toJSON (bool withPartIds) const
                 beats.add (pitches);
             }
 
-            measureObject->setProperty (staff == Staff::treble ? "treble" : "bass", beats);
+            measureObject->setProperty (key (""), beats);
 
             // How many 64ths the notes starting at each 64th last
             juce::Array<juce::var> lengths;
 
-            for (auto length : measure.lengths[(size_t) staff])
+            for (auto length : measure.lengths[lane])
                 lengths.add (length);
 
-            measureObject->setProperty (staff == Staff::treble ? "trebleLengths" : "bassLengths", lengths);
+            measureObject->setProperty (key ("Lengths"), lengths);
 
             // The notes starting at each 64th that are tied to the next
             juce::Array<juce::var> ties;
 
-            for (const auto& tied : measure.ties[(size_t) staff])
+            for (const auto& tied : measure.ties[lane])
             {
                 juce::Array<juce::var> pitches;
 
@@ -2891,17 +2931,17 @@ juce::var Score::toJSON (bool withPartIds) const
                 ties.add (pitches);
             }
 
-            measureObject->setProperty (staff == Staff::treble ? "trebleTies" : "bassTies", ties);
+            measureObject->setProperty (key ("Ties"), ties);
 
             // The 64ths whose notes are staccato, if there are any
             juce::Array<juce::var> staccato;
 
             for (int slot = 0; slot < maxSlotsPerMeasure; ++slot)
-                if (measure.staccato[(size_t) staff][(size_t) slot])
+                if (measure.staccato[lane][(size_t) slot])
                     staccato.add (slot);
 
             if (! staccato.isEmpty())
-                measureObject->setProperty (staff == Staff::treble ? "trebleStaccato" : "bassStaccato", staccato);
+                measureObject->setProperty (key ("Staccato"), staccato);
 
             // The tuplets, if there are any: at which 64th, their notes' length in 64ths,
             // whether they're staccato, and the three notes' pitches
@@ -2909,7 +2949,7 @@ juce::var Score::toJSON (bool withPartIds) const
 
             for (int slot = 0; slot < maxSlotsPerMeasure; ++slot)
             {
-                if (const auto& tuplet = measure.tuplets[(size_t) staff][(size_t) slot])
+                if (const auto& tuplet = measure.tuplets[lane][(size_t) slot])
                 {
                     juce::Array<juce::var> pitches;
 
@@ -2929,17 +2969,17 @@ juce::var Score::toJSON (bool withPartIds) const
             }
 
             if (! tuplets.isEmpty())
-                measureObject->setProperty (staff == Staff::treble ? "trebleTriplets" : "bassTriplets", tuplets);
+                measureObject->setProperty (key ("Triplets"), tuplets);
 
             // The rests written, if there are any: at which 64th, and how many 64ths they last
             juce::Array<juce::var> rests;
 
             for (int slot = 0; slot < maxSlotsPerMeasure; ++slot)
-                if (const auto length = measure.rests[(size_t) staff][(size_t) slot]; length > 0)
+                if (const auto length = measure.rests[lane][(size_t) slot]; length > 0)
                     rests.add (juce::Array<juce::var> { slot, length });
 
             if (! rests.isEmpty())
-                measureObject->setProperty (staff == Staff::treble ? "trebleRests" : "bassRests", rests);
+                measureObject->setProperty (key ("Rests"), rests);
         }
 
         // The dynamic marked at each 64th, or "" for none, if there are any
@@ -3067,18 +3107,26 @@ juce::Result Score::loadJSON (const juce::var& json)
         {
             Measure measure;
 
+            // A staff's second voice, in scores from version 31
+            for (int voice = 0; voice < numVoices; ++voice)
             for (auto staff : { Staff::treble, Staff::bass })
             {
-                const auto& entries = item.getProperty (staff == Staff::treble ? "treble" : "bass", {});
-                const auto* lengths = item.getProperty (staff == Staff::treble ? "trebleLengths" : "bassLengths", {}).getArray();
-                const auto* ties = item.getProperty (staff == Staff::treble ? "trebleTies" : "bassTies", {}).getArray();
+                const auto lane = getLane (staff, voice);
+                const auto key = [&] (const char* suffix)
+                {
+                    return juce::Identifier (juce::String (staff == Staff::treble ? "treble" : "bass") + (voice > 0 ? "2" : "") + suffix);
+                };
+
+                const auto* entries = item.getProperty (key (""), {}).getArray();
+                const auto* lengths = item.getProperty (key ("Lengths"), {}).getArray();
+                const auto* ties = item.getProperty (key ("Ties"), {}).getArray();
 
                 for (int entry = 0; entry < maxSlotsPerMeasure / slotsPerEntry; ++entry)
                 {
                     const auto slot = (size_t) (entry * slotsPerEntry);
-                    auto& notes = measure.notes[(size_t) staff][slot];
+                    auto& notes = measure.notes[lane][slot];
 
-                    if (const auto* pitches = entries[entry].getArray())
+                    if (const auto* pitches = entries != nullptr && entry < entries->size() ? entries->getReference (entry).getArray() : nullptr)
                         for (const auto& pitch : *pitches)
                             if (const auto step = readInt (pitch[0], 0, 80, -1); step >= 0)
                                 notes.push_back ({ step, readInt (pitch[1], -2, 2, 0) });
@@ -3089,7 +3137,7 @@ juce::Result Score::loadJSON (const juce::var& json)
                     // Scores from before notes had lengths have quarter notes.
                     const auto hasLength = lengths != nullptr && entry < lengths->size();
                     const auto length = hasLength ? readInt (lengths->getReference (entry), 1, maxSlotsPerMeasure / slotsPerEntry, 0) * slotsPerEntry : 0;
-                    measure.lengths[(size_t) staff][slot] = notes.empty() || length == 0 ? slotsPerBeat : fitNoteLength (length, maxSlotsPerMeasure - (int) slot);
+                    measure.lengths[lane][slot] = notes.empty() || length == 0 ? slotsPerBeat : fitNoteLength (length, maxSlotsPerMeasure - (int) slot);
 
                     // Ties, from notes that are there. Ones that don't lead anywhere are let go
                     // once the whole score's loaded.
@@ -3098,19 +3146,19 @@ juce::Result Score::loadJSON (const juce::var& json)
                             for (const auto& pitch : *pitches)
                                 if (const music::Pitch tied { readInt (pitch[0], 0, 80, -1), readInt (pitch[1], -2, 2, 0) };
                                     std::find (notes.begin(), notes.end(), tied) != notes.end())
-                                    measure.ties[(size_t) staff][slot].push_back (tied);
+                                    measure.ties[lane][slot].push_back (tied);
                 }
 
                 // Staccato, for notes that are there, in scores from version 15
-                if (const auto* staccato = item.getProperty (staff == Staff::treble ? "trebleStaccato" : "bassStaccato", {}).getArray())
+                if (const auto* staccato = item.getProperty (key ("Staccato"), {}).getArray())
                     for (const auto& entry : *staccato)
                         if (const auto slot = readInt (entry, 0, maxSlotsPerMeasure / slotsPerEntry - 1, -1) * slotsPerEntry;
-                            slot >= 0 && ! measure.notes[(size_t) staff][(size_t) slot].empty())
-                            measure.staccato[(size_t) staff][(size_t) slot] = true;
+                            slot >= 0 && ! measure.notes[lane][(size_t) slot].empty())
+                            measure.staccato[lane][(size_t) slot] = true;
 
                 // Tuplets, in scores from version 24, each with notes of a length it can have,
                 // in the measure, and not overlapping one before it
-                if (const auto* tuplets = item.getProperty (staff == Staff::treble ? "trebleTriplets" : "bassTriplets", {}).getArray())
+                if (const auto* tuplets = item.getProperty (key ("Triplets"), {}).getArray())
                 {
                     for (const auto& t : *tuplets)
                     {
@@ -3139,13 +3187,13 @@ juce::Result Score::loadJSON (const juce::var& json)
                         if (! valid)
                             continue;
 
-                        measure.removeTuplets (staff, slot, slot + written.getLength());
-                        measure.tuplets[(size_t) staff][(size_t) slot] = written;
+                        measure.removeTuplets (staff, slot, slot + written.getLength(), voice);
+                        measure.tuplets[lane][(size_t) slot] = written;
                     }
                 }
 
                 // Rests written in, in scores from version 27, where nothing else is
-                if (const auto* rests = item.getProperty (staff == Staff::treble ? "trebleRests" : "bassRests", {}).getArray())
+                if (const auto* rests = item.getProperty (key ("Rests"), {}).getArray())
                 {
                     for (const auto& r : *rests)
                     {
@@ -3159,17 +3207,17 @@ juce::Result Score::loadJSON (const juce::var& json)
                         auto clear = true;
 
                         for (auto covered = slot; covered < slot + fitted; ++covered)
-                            clear = clear && measure.notes[(size_t) staff][(size_t) covered].empty();
+                            clear = clear && measure.notes[lane][(size_t) covered].empty();
 
                         for (int earlier = 0; earlier < slot + fitted; ++earlier)
-                            if (const auto& tuplet = measure.tuplets[(size_t) staff][(size_t) earlier];
+                            if (const auto& tuplet = measure.tuplets[lane][(size_t) earlier];
                                 tuplet.has_value() && earlier + tuplet->getLength() > slot)
                                 clear = false;
 
                         if (clear)
                         {
-                            measure.clearRests (staff, slot, slot + fitted);
-                            measure.rests[(size_t) staff][(size_t) slot] = fitted;
+                            measure.clearRests (staff, slot, slot + fitted, voice);
+                            measure.rests[lane][(size_t) slot] = fitted;
                         }
                     }
                 }

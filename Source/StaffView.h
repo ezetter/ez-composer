@@ -62,6 +62,12 @@ public:
     */
     void setStaccato (bool);
 
+    /** Which of a staff's voices clicks add notes to: 0 for the first, 1 for the second. Where a
+        staff has anything in its second voice, the first's stems go up and the second's down.
+    */
+    void setVoice (int);
+    int getVoice() const noexcept { return voice; }
+
     /** Turns placing tuplets on, with their notes' length in beats (one of
         Score::tupletNoteLengths) and how many notes they have, or off, to go back to single notes.
         While it's on, a click starts a tuplet at the nearest beat, or step of its length if that's
@@ -318,10 +324,12 @@ public:
         int measure;
         double beat;
         double length = 1.0;
+        int voice = 0;
 
         bool operator== (const RestSpot& other) const
         {
-            return staff == other.staff && measure == other.measure && juce::exactlyEqual (beat, other.beat) && juce::exactlyEqual (length, other.length);
+            return staff == other.staff && measure == other.measure && juce::exactlyEqual (beat, other.beat) && juce::exactlyEqual (length, other.length)
+                && voice == other.voice;
         }
     };
 
@@ -539,6 +547,12 @@ private:
     void drawMeasure (juce::Graphics&, int measure) const;
     void drawStaff (juce::Graphics&, int measure, Staff) const;
 
+    /** One of a staff's voices in a measure: the first, or the second, where it has one. */
+    void drawVoice (juce::Graphics&, int measure, Staff, const StaffContent&) const;
+
+    /** How many lines and spaces up a voice's rest goes, sharing the staff, or down, for the second. */
+    static int getRestOffset (const StaffContent&, Duration);
+
     /** Which of a staff's notes, given in order, share a beam. In a run of eighths and shorter
         notes, each starting as the one before ends, every four eighths in a row share a beam; the
         rest of the run is beamed a beat at a time, 16ths, 32nds and 64ths with the eighths in their beat.
@@ -561,7 +575,7 @@ private:
     void drawGhostNote (juce::Graphics&, const Note&) const;
 
     /** A rest, in the current colour, centred across on a point, with its dot if it's dotted. */
-    void drawRest (juce::Graphics&, Staff, float centreX, Duration) const;
+    void drawRest (juce::Graphics&, Staff, float centreX, Duration, int offset = 0) const;
 
     /** Where a click would put a rest, faintly, unless the click would take out one there. */
     void drawHoverRest (juce::Graphics&) const;
@@ -641,10 +655,13 @@ private:
         chord, up from its upper notes and down from its lower ones.
     */
     struct TiePoint { juce::Point<float> centre; float halfWidth; bool upwards; };
-    std::optional<TiePoint> getTiePoint (int measure, Staff, double beat, music::Pitch) const;
+    std::optional<TiePoint> getTiePoint (int measure, Staff, double beat, music::Pitch, int voice = 0) const;
+
+    /** What one of a staff's voices has in a measure, if it has anything there */
+    const StaffContent* getVoiceContent (int measure, Staff, int voice) const;
 
     /** Tells onPlaced where the notes starting at a point of a staff end, as they're shown. */
-    void notifyPlaced (Staff, int measure, double beat);
+    void notifyPlaced (Staff, int measure, double beat, int voice = 0);
 
     /** What a click without dragging does: adds or takes out a note. */
     void clickNote (const Note&);
@@ -659,6 +676,7 @@ private:
         int measure;
         double beat;
         int placed = 1;     // how many of its notes have been clicked
+        int voice = 0;
     };
 
     std::optional<Tuplet> getTupletInProgress() const;
@@ -870,6 +888,7 @@ private:
     bool active = false;
     double noteLength = 1.0;
     bool staccato = false;                          // whether the notes clicks add are staccato
+    int voice = 0;                                  // which of a staff's voices clicks add notes to
     std::optional<double> tupletNoteLength;        // placing tuplets of notes this long, in beats, rather than single notes
     int tupletNotes = 3;                            // with this many notes
     std::optional<TupletProgress> tupletProgress;

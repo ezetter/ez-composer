@@ -620,7 +620,7 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
     const auto beatSeconds = measureSeconds / score.getBeatsPerMeasure();
     std::vector<Sounding> soundings;
 
-    // Notes tied to the next note of the same pitch, by staff and pitch, waiting for that note
+    // Notes tied to the next note of the same pitch, by staff and voice and pitch, waiting for that note
     // to hold them on through it, rather than playing it again
     std::map<std::pair<size_t, int>, size_t> tiedOn;
 
@@ -629,9 +629,17 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
         const auto start = (double) (measure - firstMeasure) * measureSeconds;
         const auto content = getMeasureContent (score, part, measure);
 
-        for (size_t staffIndex = 0; staffIndex < content.staves.size(); ++staffIndex)
+        // Each staff's first voice, then the second, where it has one
+        for (size_t lane = 0; lane < 2 * content.staves.size(); ++lane)
         {
-            const auto& staff = content.staves[staffIndex];
+            const auto* voice = lane < content.staves.size() ? &content.staves[lane]
+                              : content.secondVoices[lane - content.staves.size()] ? &*content.secondVoices[lane - content.staves.size()]
+                                                                                   : nullptr;
+
+            if (voice == nullptr)
+                continue;
+
+            const auto& staff = *voice;
 
             for (const auto& event : staff.events)
             {
@@ -660,7 +668,7 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
                 for (size_t toneIndex = 0; toneIndex < tones.size(); ++toneIndex)
                 {
                     const auto& tone = tones[toneIndex];
-                    const auto key = std::pair { staffIndex, tone.midi };
+                    const auto key = std::pair { lane, tone.midi };
                     size_t index;
 
                     // A note a tie leads to holds the note before it on, to its own end, as loud as it

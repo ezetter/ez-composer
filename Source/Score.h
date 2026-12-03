@@ -22,12 +22,14 @@ struct Note
     double length = 1;  // in beats: 0.0625 for a 64th note, 0.125 for a 32nd, 0.25 for a 16th, 0.5 for an eighth, 0.75 for a dotted eighth, 1 for a quarter,
                         // 1.5 for a dotted quarter, 2 for a half, 3 for a dotted half, 4 for a whole
     bool staccato = false;  // played short and detached, with a dot over or under it
+    int voice = 0;          // 0 for its staff's first voice, 1 for its second, each with its own rhythm
 
     bool operator== (const Note& other) const
     {
         // Beats and lengths are whole numbers of 64th notes, so they're compared exactly.
         return staff == other.staff && measure == other.measure && juce::exactlyEqual (beat, other.beat)
-            && pitch == other.pitch && part == other.part && juce::exactlyEqual (length, other.length) && staccato == other.staccato;
+            && pitch == other.pitch && part == other.part && juce::exactlyEqual (length, other.length) && staccato == other.staccato
+            && voice == other.voice;
     }
 };
 
@@ -67,6 +69,7 @@ struct Tuplet
     double noteLength = 0.5;    // each note's written length, in beats: 2 for half notes, 1 for quarters, 0.5 for eighths, 0.25 for 16ths and 0.125 for 32nds
     std::vector<music::Pitch> pitches;  // one for each of its notes, from 2 to 10
     bool staccato = false;
+    int voice = 0;          // which of its staff's voices it's in
 
     int getNumNotes() const noexcept { return (int) pitches.size(); }
 
@@ -79,7 +82,8 @@ struct Tuplet
     bool operator== (const Tuplet& other) const
     {
         return staff == other.staff && measure == other.measure && juce::exactlyEqual (beat, other.beat) && part == other.part
-            && juce::exactlyEqual (noteLength, other.noteLength) && pitches == other.pitches && staccato == other.staccato;
+            && juce::exactlyEqual (noteLength, other.noteLength) && pitches == other.pitches && staccato == other.staccato
+            && voice == other.voice;
     }
 };
 
@@ -96,11 +100,12 @@ struct WrittenItem
     double beat = 0.0;          // from the start of the measure, on a 64th note
     music::Pitch pitch {};      // a note's
     double length = 0.0;        // a rest's, in beats, for one filling a gap
+    int voice = 0;              // which of its staff's voices it's in
 
     bool operator== (const WrittenItem& other) const
     {
         return kind == other.kind && staff == other.staff && measure == other.measure && juce::exactlyEqual (beat, other.beat)
-            && (kind != Kind::note || pitch == other.pitch);
+            && (kind != Kind::note || pitch == other.pitch) && voice == other.voice;
     }
 };
 
@@ -116,6 +121,7 @@ struct Passage
         music::Pitch pitch;
         bool staccato = false;
         bool tiedToNext = false;    // to the next of the passage's notes of its pitch
+        int voice = 0;
     };
 
     struct RestItem
@@ -123,6 +129,7 @@ struct Passage
         Staff staff;
         int start, length;
         bool written = true;    // or just a gap between notes, left empty
+        int voice = 0;
     };
 
     struct TupletItem
@@ -131,6 +138,7 @@ struct Passage
         int start, noteLength;
         std::vector<music::Pitch> pitches;
         bool staccato = false;
+        int voice = 0;
     };
 
     std::vector<NoteItem> notes;
@@ -381,6 +389,16 @@ public:
     */
     static constexpr int slotsPerBeat = 16;
     static constexpr int maxSlotsPerMeasure = maxBeatsPerMeasure * slotsPerBeat;
+
+    /** How many voices each staff has: the first, and a second with its own rhythm, its stems
+        down where it has anything and the first's up.
+    */
+    static constexpr int numVoices = 2;
+
+    /** Whether a staff of a part has anything in its second voice in a measure: notes, a tuplet or
+        a written rest, where the time signature has room for them.
+    */
+    bool hasSecondVoice (int part, Staff, int measure) const;
     static constexpr int initialMeasures = 4;
     static constexpr int initialParts = 2;
 
@@ -550,24 +568,24 @@ public:
     void placeNotes (int part, const std::array<std::optional<juce::Range<int>>, 2>& clearedByStaff, const std::vector<PlacedNote>&);
 
     /** The notes starting at one point of one staff, lowest first. */
-    const std::vector<music::Pitch>& getNotes (int part, Staff, int measure, double beat) const;
+    const std::vector<music::Pitch>& getNotes (int part, Staff, int measure, double beat, int voice = 0) const;
 
     /** How many beats the notes starting at a point last, as they were added. A shorter time
         signature can leave less room than this, and they're shortened to fit when they're shown.
     */
-    double getNoteLength (int part, Staff, int measure, double beat) const;
+    double getNoteLength (int part, Staff, int measure, double beat, int voice = 0) const;
 
     static constexpr double maxNoteLength = 4.0;
 
     /** Whether the notes starting at a point are staccato: played short and detached, with a dot
         over or under them. The notes starting together are all staccato, or none are.
     */
-    bool isStaccato (int part, Staff, int measure, double beat) const;
+    bool isStaccato (int part, Staff, int measure, double beat, int voice = 0) const;
 
     /** Makes the notes starting at a point staccato, or not. Returns false, changing nothing, if
         no notes start there, or they're that way already.
     */
-    bool setStaccato (int part, Staff, int measure, double beat, bool);
+    bool setStaccato (int part, Staff, int measure, double beat, bool, int voice = 0);
 
     /** The longest note that's no longer than asked, and fits in the room there is, both in
         64th notes: a whole, dotted half, half, dotted quarter, quarter, dotted eighth, eighth, 16th,
@@ -579,18 +597,18 @@ public:
     /** Where the notes starting at a point end: the measure and beat the next notes would start
         on, or nothing if that's past the end of the score.
     */
-    std::optional<std::pair<int, double>> getFollowingBeat (int part, Staff, int measure, double beat) const;
+    std::optional<std::pair<int, double>> getFollowingBeat (int part, Staff, int measure, double beat, int voice = 0) const;
 
     /** Whether a note is tied to the note of the same pitch that starts just as it ends, which
         it's held on through. A tie can cross a barline.
     */
-    bool isTied (int part, Staff, int measure, double beat, music::Pitch) const;
+    bool isTied (int part, Staff, int measure, double beat, music::Pitch, int voice = 0) const;
 
     /** Ties two notes of the same pitch together, either way round, or unties them if they're
         tied. They have to follow one another: the second starting just as the first ends.
         Returns false, changing nothing, if they can't be tied.
     */
-    bool toggleTie (int part, Staff, int measure, double beat, int otherMeasure, double otherBeat, music::Pitch);
+    bool toggleTie (int part, Staff, int measure, double beat, int otherMeasure, double otherBeat, music::Pitch, int voice = 0);
 
     //==============================================================================
     /** The lengths a tuplet's notes can be, in beats: half notes, quarters, eighths, 16ths and 32nds. */
@@ -608,13 +626,13 @@ public:
     /** The tuplet on a staff that's playing at a point, from where it starts to where it ends,
         if one is: as long as the time signature has room for it.
     */
-    std::optional<Tuplet> getTuplet (int part, Staff, int measure, double beat) const;
+    std::optional<Tuplet> getTuplet (int part, Staff, int measure, double beat, int voice = 0) const;
 
     /** A staff's tuplets in a measure, in order, those the time signature has room for. */
-    std::vector<Tuplet> getTuplets (int part, Staff, int measure) const;
+    std::vector<Tuplet> getTuplets (int part, Staff, int measure, int voice = 0) const;
 
     /** Takes out the tuplet playing at a point. Returns false if there isn't one. */
-    bool removeTuplet (int part, Staff, int measure, double beat);
+    bool removeTuplet (int part, Staff, int measure, double beat, int voice = 0);
 
     //==============================================================================
     /** Writes a rest, as long as it asks, or as long as fits in what's left of the measure, the
@@ -624,24 +642,24 @@ public:
         this way shows as itself. Returns false, changing nothing, if it's there already, or the
         measure's chord has the staff.
     */
-    bool addRest (int part, Staff, int measure, double beat, double length);
+    bool addRest (int part, Staff, int measure, double beat, double length, int voice = 0);
 
     /** How many beats the rest written at a point lasts, as it was added, if one starts there. */
-    std::optional<double> getRestLength (int part, Staff, int measure, double beat) const;
+    std::optional<double> getRestLength (int part, Staff, int measure, double beat, int voice = 0) const;
 
     /** Takes out the rest written at a point. Returns false if there isn't one. */
-    bool removeRest (int part, Staff, int measure, double beat);
+    bool removeRest (int part, Staff, int measure, double beat, int voice = 0);
 
     /** Whether a staff has a note starting at a point on this line or space, whatever its sharp or flat. */
-    bool hasNoteAt (int part, Staff, int measure, double beat, int step) const;
+    bool hasNoteAt (int part, Staff, int measure, double beat, int step, int voice = 0) const;
 
     /** Removes the notes starting at a point on a line or space. Returns false if there weren't any. */
-    bool removeNotesAt (int part, Staff, int measure, double beat, int step);
+    bool removeNotesAt (int part, Staff, int measure, double beat, int step, int voice = 0);
 
     /** Removes one note starting at a point, of exactly this pitch, leaving any others on its line
         or space with another sharp or flat. Returns false if it wasn't there.
     */
-    bool removeNote (int part, Staff, int measure, double beat, music::Pitch);
+    bool removeNote (int part, Staff, int measure, double beat, music::Pitch, int voice = 0);
 
     //==============================================================================
     /** Whether something selectable is written in a part, as it was selected. */
@@ -970,6 +988,16 @@ private:
         bool operator== (const HairpinStart&) const = default;
     };
 
+    /** Where a staff's voice is kept in a measure's notes, lengths, ties, staccato, rests and
+        tuplets: the treble's first voice, the bass's, the treble's second, then the bass's.
+    */
+    static constexpr int numLanes = 2 * numVoices;
+
+    static size_t getLane (Staff staff, int voice) noexcept
+    {
+        return (size_t) staff + 2 * (size_t) juce::jlimit (0, numVoices - 1, voice);
+    }
+
     struct Measure
     {
         Measure()
@@ -980,11 +1008,11 @@ private:
 
         // By 64th note: the notes starting there, how many 64ths they last, which are tied to the
         // next, and whether they're staccato
-        std::array<std::array<std::vector<music::Pitch>, maxSlotsPerMeasure>, 2> notes;
-        std::array<std::array<int, maxSlotsPerMeasure>, 2> lengths;
-        std::array<std::array<std::vector<music::Pitch>, maxSlotsPerMeasure>, 2> ties;
-        std::array<std::array<bool, maxSlotsPerMeasure>, 2> staccato {};
-        std::array<std::array<int, maxSlotsPerMeasure>, 2> rests {};      // how many 64ths a rest written there lasts, or 0
+        std::array<std::array<std::vector<music::Pitch>, maxSlotsPerMeasure>, numLanes> notes;
+        std::array<std::array<int, maxSlotsPerMeasure>, numLanes> lengths;
+        std::array<std::array<std::vector<music::Pitch>, maxSlotsPerMeasure>, numLanes> ties;
+        std::array<std::array<bool, maxSlotsPerMeasure>, numLanes> staccato {};
+        std::array<std::array<int, maxSlotsPerMeasure>, numLanes> rests {};      // how many 64ths a rest written there lasts, or 0
         std::array<std::optional<music::Dynamic>, maxSlotsPerMeasure> dynamics;      // by 64th note, for both staves
         std::array<std::optional<HairpinStart>, maxSlotsPerMeasure> hairpins;      // starting at each 64th
         std::array<juce::uint8, maxSlotsPerMeasure> pedalMarks {};                 // at each 64th: pedalUp, then pedalDown, or neither
@@ -1031,41 +1059,56 @@ private:
             bool operator== (const TupletNotes&) const = default;
         };
 
-        std::array<std::array<std::optional<TupletNotes>, maxSlotsPerMeasure>, 2> tuplets;     // by the 64th each starts at
+        std::array<std::array<std::optional<TupletNotes>, maxSlotsPerMeasure>, numLanes> tuplets;     // by the 64th each starts at
 
         /** Takes out a staff's tuplets that play during a stretch, in 64ths from the start of the measure. */
-        void removeTuplets (Staff staff, int from, int to)
+        void removeTuplets (Staff staff, int from, int to, int voice = 0)
         {
-            auto& staffTuplets = tuplets[(size_t) staff];
+            auto& staffTuplets = tuplets[getLane (staff, voice)];
 
             for (int slot = 0; slot < maxSlotsPerMeasure; ++slot)
                 if (const auto& tuplet = staffTuplets[(size_t) slot]; tuplet.has_value() && slot < to && slot + tuplet->getLength() > from)
                     staffTuplets[(size_t) slot].reset();
         }
 
-        /** Takes out all of a staff's notes. */
+        /** Whether one of its staves' voices has any notes, tuplets or rests written in, kept or not */
+        bool hasAnythingIn (size_t lane) const
+        {
+            for (int slot = 0; slot < maxSlotsPerMeasure; ++slot)
+                if (! notes[lane][(size_t) slot].empty() || rests[lane][(size_t) slot] > 0 || tuplets[lane][(size_t) slot].has_value())
+                    return true;
+
+            return false;
+        }
+
+        /** Takes out all of a staff's notes, in both its voices. */
         void clearNotes (Staff staff)
         {
-            for (auto& slot : notes[(size_t) staff])
-                slot.clear();
+            for (int voice = 0; voice < numVoices; ++voice)
+            {
+                const auto lane = getLane (staff, voice);
 
-            for (auto& slot : ties[(size_t) staff])
-                slot.clear();
+                for (auto& slot : notes[lane])
+                    slot.clear();
 
-            lengths[(size_t) staff].fill (slotsPerBeat);
-            staccato[(size_t) staff].fill (false);
-            rests[(size_t) staff].fill (0);
+                for (auto& slot : ties[lane])
+                    slot.clear();
 
-            for (auto& tuplet : tuplets[(size_t) staff])
-                tuplet.reset();
+                lengths[lane].fill (slotsPerBeat);
+                staccato[lane].fill (false);
+                rests[lane].fill (0);
+
+                for (auto& tuplet : tuplets[lane])
+                    tuplet.reset();
+            }
         }
 
         /** Makes room on a staff for something lasting from one 64th to another: rests starting
             then go, and one held over into it ends where it starts.
         */
-        void clearRests (Staff staff, int from, int to)
+        void clearRests (Staff staff, int from, int to, int voice = 0)
         {
-            auto& staffRests = rests[(size_t) staff];
+            auto& staffRests = rests[getLane (staff, voice)];
 
             for (int slot = 0; slot < juce::jmin (to, maxSlotsPerMeasure); ++slot)
             {
@@ -1158,13 +1201,13 @@ private:
     int getSlotsPerMeasure() const noexcept { return beatsPerMeasure * slotsPerBeat; }
     static int toSlot (double beat) { return (int) std::lround (beat * slotsPerBeat); }
     static double toBeats (int slots) { return (double) slots / slotsPerBeat; }
-    std::optional<std::pair<int, int>> getFollowingSlot (int part, Staff, int measure, int slot) const;
+    std::optional<std::pair<int, int>> getFollowingSlot (int part, Staff, int measure, int slot, int voice = 0) const;
 
     /** Clears a stretch of a staff, in 64ths from the start of the score, for something to be
         written there: what starts in it is taken out, and a note, rest or tuplet held over into
         it ends where it starts, or goes.
     */
-    void clearStretch (int part, Staff, juce::Range<int>);
+    void clearStretch (int part, Staff, juce::Range<int>, int voice = 0);
 
     std::vector<Part> parts;
     std::vector<RepeatSigns> repeats = std::vector<RepeatSigns> (initialMeasures);     // for each measure

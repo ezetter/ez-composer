@@ -354,14 +354,15 @@ namespace
         return content;
     }
 
-    StaffContent getNotesContent (const Score& score, int part, Staff staff, int measure, const std::array<int, 7>& keyAlterations)
+    StaffContent getNotesContent (const Score& score, int part, Staff staff, int measure, const std::array<int, 7>& keyAlterations, int voice = 0)
     {
         // Notes start on 64th notes: on a beat, or a number of 64ths through one.
         const auto beats = score.getBeatsPerMeasure();
         const auto slots = beats * Score::slotsPerBeat;
         const auto beatOf = [] (int slot) { return (double) slot / Score::slotsPerBeat; };
         StaffContent content;
-        content.tuplets = score.getTuplets (part, staff, measure);
+        content.voice = voice;
+        content.tuplets = score.getTuplets (part, staff, measure, voice);
 
         // A tuplet's where it starts, and nothing else starts while it plays.
         std::array<const Tuplet*, Score::maxSlotsPerMeasure> tupletAt {};
@@ -369,11 +370,11 @@ namespace
         for (const auto& tuplet : content.tuplets)
             tupletAt[(size_t) std::lround (tuplet.beat * Score::slotsPerBeat)] = &tuplet;
 
-        const auto restAt = [&] (int slot) { return score.getRestLength (part, staff, measure, beatOf (slot)); };
+        const auto restAt = [&] (int slot) { return score.getRestLength (part, staff, measure, beatOf (slot), voice); };
 
         const auto isEmpty = [&] (int slot)
         {
-            return score.getNotes (part, staff, measure, beatOf (slot)).empty() && tupletAt[(size_t) slot] == nullptr && ! restAt (slot).has_value();
+            return score.getNotes (part, staff, measure, beatOf (slot), voice).empty() && tupletAt[(size_t) slot] == nullptr && ! restAt (slot).has_value();
         };
 
         bool allEmpty = true;
@@ -409,7 +410,7 @@ namespace
             }
 
             // A rest written in, as long as it was, or as fits: a whole rest in the middle of the measure, if it fills it
-            if (const auto rest = restAt (slot); rest.has_value() && score.getNotes (part, staff, measure, onset).empty())
+            if (const auto rest = restAt (slot); rest.has_value() && score.getNotes (part, staff, measure, onset, voice).empty())
             {
                 const auto length = Score::fitNoteLength ((int) std::lround (*rest * Score::slotsPerBeat), slots - slot);
                 const auto fillsMeasure = slot == 0 && length == slots;
@@ -424,16 +425,16 @@ namespace
             {
                 // As long as they were added, or as long as fits in what's left of the measure. Any
                 // notes they cover, which only a damaged file could have, aren't shown.
-                const auto added = (int) std::lround (score.getNoteLength (part, staff, measure, onset) * Score::slotsPerBeat);
+                const auto added = (int) std::lround (score.getNoteLength (part, staff, measure, onset, voice) * Score::slotsPerBeat);
                 const auto length = Score::fitNoteLength (added, slots - slot);
                 StaffEvent event { onset, getDurationForBeats (beatOf (length)), {}, false, false,
-                                   score.isStaccato (part, staff, measure, onset) };
+                                   score.isStaccato (part, staff, measure, onset, voice) };
 
-                for (const auto& pitch : score.getNotes (part, staff, measure, onset))
+                for (const auto& pitch : score.getNotes (part, staff, measure, onset, voice))
                 {
                     event.tones.push_back (makeTone (pitch, keyAlterations));
 
-                    if (score.isTied (part, staff, measure, onset, pitch))
+                    if (score.isTied (part, staff, measure, onset, pitch, voice))
                         content.tiedNotes.push_back ({ onset, pitch });
                 }
 
@@ -718,8 +719,22 @@ MeasureContent getMeasureContent (const Score& score, int part, int measure)
     const auto keyAlterations = music::getKeyAlterations (score.getKey());
 
     for (auto staff : { Staff::treble, Staff::bass })
-        if (! filled[(size_t) staff])
-            content.staves[(size_t) staff] = getNotesContent (score, part, staff, measure, keyAlterations);
+    {
+        if (filled[(size_t) staff])
+            continue;
+
+        auto& first = content.staves[(size_t) staff];
+        first = getNotesContent (score, part, staff, measure, keyAlterations);
+
+        // A second voice, where it has anything, stems down, and the first's up
+        if (score.hasSecondVoice (part, staff, measure))
+        {
+            auto& second = content.secondVoices[(size_t) staff];
+            second = getNotesContent (score, part, staff, measure, keyAlterations, 1);
+            second->stemsUp = false;
+            first.stemsUp = true;
+        }
+    }
 
     return content;
 }

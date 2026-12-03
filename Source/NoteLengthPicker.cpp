@@ -69,6 +69,26 @@ NoteLengthPicker::NoteLengthPicker()
     };
     addAndMakeVisible (tupletButton);
 
+    // Which voice the notes go in, the first to start with
+    for (int index = 0; index < (int) voiceButtons.size(); ++index)
+    {
+        auto& button = voiceButtons[(size_t) index];
+        button.setTooltip (index == 0 ? "Voice 1: the notes you click go in the staff's first voice. Where the staff has a second voice, the first's stems go up."
+                                      : "Voice 2: the notes you click go in the staff's second voice, with its own rhythm, its stems down and the first voice's up.\n"
+                                        "It shows only in measures where it has notes.");
+        button.setClickingTogglesState (true);
+        button.setRadioGroupId (2);
+        button.onClick = [this, index]
+        {
+            voice = index;
+
+            if (onVoiceChange != nullptr)
+                onVoiceChange (index);
+        };
+        addAndMakeVisible (button);
+    }
+
+    setVoice (0);
     setLength (1.0);
     setSize (getIdealBounds().getWidth(), getIdealBounds().getHeight());
 }
@@ -81,6 +101,14 @@ void NoteLengthPicker::setTie (bool shouldTie)
 void NoteLengthPicker::setStaccato (bool shouldBeStaccato)
 {
     staccatoButton.setToggleState (shouldBeStaccato, juce::dontSendNotification);
+}
+
+void NoteLengthPicker::setVoice (int newVoice)
+{
+    voice = juce::jlimit (0, (int) voiceButtons.size() - 1, newVoice);
+
+    for (size_t i = 0; i < voiceButtons.size(); ++i)
+        voiceButtons[i].setToggleState ((int) i == voice, juce::dontSendNotification);
 }
 
 void NoteLengthPicker::setLength (double beats)
@@ -111,7 +139,8 @@ void NoteLengthPicker::setChoiceShown (bool shown)
 
 juce::Rectangle<int> NoteLengthPicker::getIdealBounds() const
 {
-    return { (int) buttons.size() * buttonSize + ((int) buttons.size() - 1) * gap + 2 * (groupGap + buttonSize) + gap + buttonSize, buttonSize };
+    return { (int) buttons.size() * buttonSize + ((int) buttons.size() - 1) * gap + 2 * (groupGap + buttonSize) + gap + buttonSize
+                 + groupGap + 2 * buttonSize + gap, buttonSize };
 }
 
 void NoteLengthPicker::resized()
@@ -122,6 +151,8 @@ void NoteLengthPicker::resized()
     staccatoButton.setBounds (buttons.back()->getRight() + groupGap, 0, buttonSize, buttonSize);
     tieButton.setBounds (staccatoButton.getRight() + gap, 0, buttonSize, buttonSize);
     tupletButton.setBounds (tieButton.getRight() + groupGap, 0, buttonSize, buttonSize);
+    voiceButtons[0].setBounds (tupletButton.getRight() + groupGap, 0, buttonSize, buttonSize);
+    voiceButtons[1].setBounds (voiceButtons[0].getRight() + gap, 0, buttonSize, buttonSize);
 }
 
 //==============================================================================

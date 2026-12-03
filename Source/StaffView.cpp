@@ -256,6 +256,7 @@ struct StaffView::NoteLayout
     std::vector<int> accidentalColumns;             // which column each accidental goes in, counting leftwards
     std::vector<float> headLefts;
     bool stemUp = true;
+    bool toMiddleLine = true;                       // whether its stem reaches at least to the middle line, as it does unless it's one voice's of two
     bool beamed = false;
     float stemEnd = 0.0f;                           // the y where a beamed note's stem meets its beam
 
@@ -492,6 +493,13 @@ void StaffView::setStaccato (bool shouldBeStaccato)
     setHoverNote ({});
 }
 
+void StaffView::setVoice (int newVoice)
+{
+    voice = juce::jlimit (0, Score::numVoices - 1, newVoice);
+    endTuplet();
+    setHoverNote ({});
+}
+
 void StaffView::setTuplet (std::optional<double> noteBeats, int numNotes)
 {
     tupletNoteLength = noteBeats;
@@ -604,10 +612,10 @@ void StaffView::placeScale (const Note& start)
         for (auto slot = from; slot < to; ++slot)
         {
             const auto beat = (double) slot / Score::slotsPerBeat;
-            const auto existing = score.getNotes (part, note.staff, note.measure, beat);
+            const auto existing = score.getNotes (part, note.staff, note.measure, beat, note.voice);
 
             for (const auto& pitch : existing)
-                score.removeNotesAt (part, note.staff, note.measure, beat, pitch.step);
+                score.removeNotesAt (part, note.staff, note.measure, beat, pitch.step, note.voice);
         }
 
         score.addNote (note);
@@ -657,7 +665,7 @@ void StaffView::drawRhythmHint (juce::Graphics& g) const
 
     for (const auto& tuplet : plan.tuplets)
         for (int i = 0; i < tuplet.getNumNotes(); ++i)
-            if (const Note note { tuplet.staff, tuplet.measure, tuplet.getNoteOnset (i), tuplet.pitches[(size_t) i], part, tuplet.noteLength, tuplet.staccato };
+            if (const Note note { tuplet.staff, tuplet.measure, tuplet.getNoteOnset (i), tuplet.pitches[(size_t) i], part, tuplet.noteLength, tuplet.staccato, tuplet.voice };
                 shown (note))
                 drawGhostNote (g, note);
 
@@ -857,12 +865,12 @@ void StaffView::tieFromLast (const Note& note, bool toggle)
     {
         // The earlier of them, the one the other starts as it ends
         using Point = std::optional<std::pair<int, double>>;
-        const auto follows = [&] (const Note& a, const Note& b) { return score.getFollowingBeat (part, a.staff, a.measure, a.beat) == Point ({ b.measure, b.beat }); };
+        const auto follows = [&] (const Note& a, const Note& b) { return score.getFollowingBeat (part, a.staff, a.measure, a.beat, a.voice) == Point ({ b.measure, b.beat }); };
         const auto* first = follows (*from, note) ? &*from : follows (note, *from) ? &note : nullptr;
         const auto* second = first == &note ? &*from : &note;
 
-        if (first != nullptr && (toggle || ! score.isTied (part, first->staff, first->measure, first->beat, first->pitch)))
-            score.toggleTie (part, first->staff, first->measure, first->beat, second->measure, second->beat, first->pitch);
+        if (first != nullptr && (toggle || ! score.isTied (part, first->staff, first->measure, first->beat, first->pitch, first->voice)))
+            score.toggleTie (part, first->staff, first->measure, first->beat, second->measure, second->beat, first->pitch, first->voice);
     }
 }
 
@@ -1190,7 +1198,7 @@ std::optional<Note> StaffView::findTupletNoteAt (juce::Point<float> point) const
         if (! event.tupletStart.has_value() || std::abs (point.x - getEventX (spot->measure, event)) > noteheadReachAcross * staffSpace)
             continue;
 
-        if (const auto tuplet = score.getTuplet (part, spot->staff, spot->measure, event.onset))
+        if (const auto tuplet = score.getTuplet (part, spot->staff, spot->measure, event.onset, spot->voice))
             for (int i = 0; i < tuplet->getNumNotes(); ++i)
                 if (std::abs (tuplet->getNoteOnset (i) - event.onset) < 1.0e-9
                     && std::abs (getLinesAndSpacesUp (spot->staff, point.y) - (float) (tuplet->pitches[(size_t) i].step - getBottomLineStep (spot->staff))) <= noteheadReach)
@@ -1209,8 +1217,8 @@ std::optional<Note> StaffView::getTieTarget (const Note& from, juce::Point<float
 
     using Point = std::optional<std::pair<int, double>>;
 
-    if (score.getFollowingBeat (part, from.staff, from.measure, from.beat) == Point ({ to->measure, to->beat })
-        || score.getFollowingBeat (part, to->staff, to->measure, to->beat) == Point ({ from.measure, from.beat }))
+    if (score.getFollowingBeat (part, from.staff, from.measure, from.beat, from.voice) == Point ({ to->measure, to->beat })
+        || score.getFollowingBeat (part, to->staff, to->measure, to->beat, to->voice) == Point ({ from.measure, from.beat }))
         return to;
 
     return {};
@@ -1220,13 +1228,13 @@ void StaffView::deleteAt (juce::Point<float> point)
 {
     // A note of its own, a tuplet, all together, a rest written in, or a chord's note, as a click takes it out
     if (const auto note = findEditableNoteAt (point))
-        score.removeNote (part, note->staff, note->measure, note->beat, note->pitch);
+        score.removeNote (part, note->staff, note->measure, note->beat, note->pitch, note->voice);
     else if (const auto tupletNote = findTupletNoteAt (point))
-        score.removeTuplet (part, tupletNote->staff, tupletNote->measure, tupletNote->beat);
+        score.removeTuplet (part, tupletNote->staff, tupletNote->measure, tupletNote->beat, tupletNote->voice);
     else if (const auto spot = getNoteAt (point); spot.has_value() && findWrittenRestAt (spot->staff, spot->measure, point.x).has_value())
     {
         const auto rest = findWrittenRestAt (spot->staff, spot->measure, point.x);
-        score.removeRest (part, rest->staff, rest->measure, rest->beat);
+        score.removeRest (part, rest->staff, rest->measure, rest->beat, rest->voice);
     }
     else if (const auto chordNote = getNoteToClickAt (point);
              chordNote.has_value() && score.chordUsesStaff (part, chordNote->measure, chordNote->staff) && findNoteUnder (*chordNote).has_value())
@@ -1280,8 +1288,8 @@ std::optional<Note> StaffView::findEditableNoteAt (juce::Point<float> point) con
 
             nearestDistance = across + upOrDown * staffSpace / 2.0f;
             found = Note { spot->staff, spot->measure, event.onset, { layout.positions[i] + getBottomLineStep (spot->staff), layout.alters[i] }, part,
-                           score.getNoteLength (part, spot->staff, spot->measure, event.onset),
-                           score.isStaccato (part, spot->staff, spot->measure, event.onset) };
+                           score.getNoteLength (part, spot->staff, spot->measure, event.onset, spot->voice),
+                           score.isStaccato (part, spot->staff, spot->measure, event.onset, spot->voice) };
         }
     }
 
@@ -1438,16 +1446,16 @@ std::vector<Note> StaffView::getTiedNotes (const Note& note) const
     const auto slotsPerMeasure = score.getBeatsPerMeasure() * Score::slotsPerBeat;
     const auto noteAt = [&] (int measure, double beat) -> std::optional<Note>
     {
-        const auto& pitches = score.getNotes (part, note.staff, measure, beat);
+        const auto& pitches = score.getNotes (part, note.staff, measure, beat, note.voice);
 
         if (std::find (pitches.begin(), pitches.end(), note.pitch) == pitches.end())
             return {};
 
         const auto slot = (int) std::lround (beat * Score::slotsPerBeat);
-        const auto length = Score::fitNoteLength ((int) std::lround (score.getNoteLength (part, note.staff, measure, beat) * Score::slotsPerBeat),
+        const auto length = Score::fitNoteLength ((int) std::lround (score.getNoteLength (part, note.staff, measure, beat, note.voice) * Score::slotsPerBeat),
                                                   slotsPerMeasure - slot);
         return Note { note.staff, measure, beat, note.pitch, part, (double) length / Score::slotsPerBeat,
-                      score.isStaccato (part, note.staff, measure, beat) };
+                      score.isStaccato (part, note.staff, measure, beat, note.voice), note.voice };
     };
 
     const auto first = noteAt (note.measure, note.beat);
@@ -1470,8 +1478,8 @@ std::vector<Note> StaffView::getTiedNotes (const Note& note) const
             {
                 const auto beat = (double) slot / Score::slotsPerBeat;
 
-                if (score.isTied (part, note.staff, measure, beat, note.pitch)
-                    && score.getFollowingBeat (part, note.staff, measure, beat) == std::optional<std::pair<int, double>> ({ front.measure, front.beat }))
+                if (score.isTied (part, note.staff, measure, beat, note.pitch, note.voice)
+                    && score.getFollowingBeat (part, note.staff, measure, beat, note.voice) == std::optional<std::pair<int, double>> ({ front.measure, front.beat }))
                 {
                     if (const auto earlier = noteAt (measure, beat))
                     {
@@ -1484,9 +1492,9 @@ std::vector<Note> StaffView::getTiedNotes (const Note& note) const
     }
 
     // On: the notes the last is tied to
-    while (score.isTied (part, note.staff, chain.back().measure, chain.back().beat, note.pitch))
+    while (score.isTied (part, note.staff, chain.back().measure, chain.back().beat, note.pitch, note.voice))
     {
-        const auto next = score.getFollowingBeat (part, note.staff, chain.back().measure, chain.back().beat);
+        const auto next = score.getFollowingBeat (part, note.staff, chain.back().measure, chain.back().beat, note.voice);
         const auto later = next.has_value() ? noteAt (next->first, next->second) : std::nullopt;
 
         if (! later.has_value())
@@ -1514,7 +1522,7 @@ std::vector<Note> StaffView::planMove (const Note& dragged, juce::Point<float> p
     const auto noteAt = [&] (int at, int length, bool isStaccato)
     {
         return Note { target->staff, at / slotsPerMeasure, (double) (at % slotsPerMeasure) / Score::slotsPerBeat,
-                      target->pitch, part, (double) length / Score::slotsPerBeat, isStaccato };
+                      target->pitch, part, (double) length / Score::slotsPerBeat, isStaccato, target->voice };
     };
 
     // Each note as far along as the dragged one goes, staccato or not as it was, if they all
@@ -1573,7 +1581,7 @@ void StaffView::moveNotes (const std::vector<Note>& from, const std::vector<Note
         return;
 
     for (const auto& note : from)
-        score.removeNote (part, note.staff, note.measure, note.beat, note.pitch);
+        score.removeNote (part, note.staff, note.measure, note.beat, note.pitch, note.voice);
 
     for (const auto& note : to)
         score.addNote (note);
@@ -1583,8 +1591,8 @@ void StaffView::moveNotes (const std::vector<Note>& from, const std::vector<Note
     {
         const auto& note = to[i - 1];
 
-        if (! score.isTied (part, note.staff, note.measure, note.beat, note.pitch))
-            score.toggleTie (part, note.staff, note.measure, note.beat, to[i].measure, to[i].beat, note.pitch);
+        if (! score.isTied (part, note.staff, note.measure, note.beat, note.pitch, note.voice))
+            score.toggleTie (part, note.staff, note.measure, note.beat, to[i].measure, to[i].beat, note.pitch, note.voice);
     }
 
     hoverHintHidden = true;
@@ -1708,17 +1716,24 @@ StaffView::MeasureSpacing StaffView::getMeasureSpacing (const Score& score, int 
         const auto content = getMeasureContent (score, part, measure);
         notesPerBeat = juce::jmax (notesPerBeat, content.staves[0].notesPerBeat, content.staves[1].notesPerBeat);
 
+        for (const auto& second : content.secondVoices)
+            if (second.has_value())
+                notesPerBeat = juce::jmax (notesPerBeat, second->notesPerBeat);
+
         // Leave room after the barline for the accidentals, displaced notes and rolls of the
         // measure's first notes.
         for (auto staff : { Staff::treble, Staff::bass })
         {
-            const auto& events = content.staves[(size_t) staff].events;
-
-            if (! events.empty() && ! events.front().isRest() && ! events.front().centred)
+            for (const auto* voice : content.getVoices (staff))
             {
-                std::map<int, int> alterationsInForce;
-                const NoteLayout first (events.front(), staff, 0.0f, alterationsInForce, keyAlterations);
-                spacing.padding = juce::jmax (spacing.padding, first.getLeftReach (events.front().rolled) + 0.9f * staffSpace);
+                const auto& events = voice->events;
+
+                if (! events.empty() && ! events.front().isRest() && ! events.front().centred)
+                {
+                    std::map<int, int> alterationsInForce;
+                    const NoteLayout first (events.front(), staff, 0.0f, alterationsInForce, keyAlterations);
+                    spacing.padding = juce::jmax (spacing.padding, first.getLeftReach (events.front().rolled) + 0.9f * staffSpace);
+                }
             }
         }
     }
@@ -1781,12 +1796,12 @@ void StaffView::updateLayout()
             if (! inLine (measure))
                 break;
 
-            const auto& content = layout.content.staves[(size_t) staff];
             const auto& chords = layout.content.chords;
             const auto melodic = std::any_of (chords.begin(), chords.end(), [staff] (const auto& played)
                                               { return played.style.staff == staff && music::isMelodic (played.style.type); });
 
-            for (const auto& event : content.events)
+            for (const auto* content : layout.content.getVoices (staff))
+            for (const auto& event : content->events)
             {
                 if (event.isRest())
                     continue;
@@ -1801,7 +1816,7 @@ void StaffView::updateLayout()
                 }
 
                 // A staccato dot goes past the notes, on the side away from the stem.
-                const auto stemUp = middleLine - lowest > highest - middleLine;
+                const auto stemUp = content->stemsUp.value_or (middleLine - lowest > highest - middleLine);
 
                 if (event.staccato)
                 {
@@ -2054,17 +2069,17 @@ std::optional<Note> StaffView::getNoteAt (juce::Point<float> point, double lengt
         grid /= 2;
     auto slot = getSlotAt (measure, point.x, grid, [&] (double beat)
     {
-        return ! score.getNotes (part, staff, measure, beat).empty();
+        return ! score.getNotes (part, staff, measure, beat, voice).empty();
     });
 
-    // Or where anything on the staff starts, a note or a rest, if that's nearer: so a note can go
+    // Or where anything in the voice starts, a note or a rest, if that's nearer: so a note can go
     // just after a shorter one, or a rest, such as a dotted eighth after a 16th rest, off the
     // grid of its own length.
-    if (juce::isPositiveAndBelow (measure, (int) measureLayouts.size()))
+    if (const auto* content = getVoiceContent (measure, staff, voice))
     {
         auto nearest = std::abs (point.x - getOnsetX (measure, (double) slot / Score::slotsPerBeat));
 
-        for (const auto& event : measureLayouts[(size_t) measure].content.staves[(size_t) staff].events)
+        for (const auto& event : content->events)
         {
             const auto onsetSlot = event.onset * Score::slotsPerBeat;
 
@@ -2084,13 +2099,13 @@ std::optional<Note> StaffView::getNoteAt (juce::Point<float> point, double lengt
     const music::Pitch lower { lowerStep, getAlterAt (staff, measure, beat, lowerStep) };
 
     if (below >= highestPosition)
-        return Note { staff, measure, beat, lower, part, length };
+        return Note { staff, measure, beat, lower, part, length, false, voice };
 
     const music::Pitch upper { lowerStep + 1, getAlterAt (staff, measure, beat, lowerStep + 1) };
 
     // A whole tone apart, the middle half of the way is the semitone between.
     if (! chromatic || upper.getMidiNoteNumber() - lower.getMidiNoteNumber() != 2 || fraction < 0.25f || fraction >= 0.75f)
-        return Note { staff, measure, beat, fraction < 0.5f ? lower : upper, part, length };
+        return Note { staff, measure, beat, fraction < 0.5f ? lower : upper, part, length, false, voice };
 
     const music::Pitch raised { lower.step, lower.alter + 1 }, lowered { upper.step, upper.alter - 1 };
     const auto keyAlterations = music::getKeyAlterations (score.getKey());
@@ -2108,7 +2123,7 @@ std::optional<Note> StaffView::getNoteAt (juce::Point<float> point, double lengt
                        : pitchClass == 3 || pitchClass == 10                    ? lowered
                                                                                 : raised;
 
-    return Note { staff, measure, beat, between, part, length };
+    return Note { staff, measure, beat, between, part, length, false, voice };
 }
 
 int StaffView::getAlterAt (Staff staff, int measure, double beat, int step) const
@@ -2663,7 +2678,22 @@ std::vector<std::vector<size_t>> StaffView::groupBeams (const std::vector<const 
 
 void StaffView::drawStaff (juce::Graphics& g, int measure, Staff staff) const
 {
-    const auto& content = measureLayouts[(size_t) measure].content.staves[(size_t) staff];
+    for (const auto* staffVoice : measureLayouts[(size_t) measure].content.getVoices (staff))
+        drawVoice (g, measure, staff, *staffVoice);
+}
+
+int StaffView::getRestOffset (const StaffContent& content, Duration duration)
+{
+    // Sharing the staff, the first voice's rests go higher, and the second's lower.
+    if (! content.hasOtherVoice())
+        return 0;
+
+    const auto isLong = duration == Duration::whole || duration == Duration::half || duration == Duration::dottedHalf;
+    return content.voice == 0 ? 2 : isLong ? -4 : -2;
+}
+
+void StaffView::drawVoice (juce::Graphics& g, int measure, Staff staff, const StaffContent& content) const
+{
     const auto keyAlterations = music::getKeyAlterations (score.getKey());
     const auto beamable = content.notesPerBeat > 1;
 
@@ -2679,18 +2709,18 @@ void StaffView::drawStaff (juce::Graphics& g, int measure, Staff staff) const
         if (event.isRest())
         {
             // A rest written in is red when the eraser or a click would take it out.
-            const auto underEraser = erasing && hoverErasable.rest.has_value() && hoverErasable.rest->staff == staff
+            const auto underEraser = erasing && content.voice == 0 && hoverErasable.rest.has_value() && hoverErasable.rest->staff == staff
                                   && hoverErasable.rest->measure == measure && juce::exactlyEqual (hoverErasable.rest->beat, event.onset);
-            const auto clickRemoves = placingRests && ! hoverHintHidden && hoverRest.has_value() && event.writtenRest
+            const auto clickRemoves = placingRests && content.voice == 0 && ! hoverHintHidden && hoverRest.has_value() && event.writtenRest
                                    && hoverRest->staff == staff && hoverRest->measure == measure && juce::exactlyEqual (hoverRest->beat, event.onset)
                                    && score.getRestLength (part, staff, measure, event.onset) == std::optional (hoverRest->length);
 
             if (event.writtenRest && (underEraser || clickRemoves))
                 g.setColour (removalColour);
-            else if (content.source == StaffContent::Source::notes && isRestSelected (staff, measure, event.onset))
+            else if (content.source == StaffContent::Source::notes && content.voice == 0 && isRestSelected (staff, measure, event.onset))
                 g.setColour (editColour);
 
-            drawRest (g, staff, getEventX (measure, event), event.duration);
+            drawRest (g, staff, getEventX (measure, event), event.duration, getRestOffset (content, event.duration));
             g.setColour (inkColour);
             continue;
         }
@@ -2698,6 +2728,14 @@ void StaffView::drawStaff (juce::Graphics& g, int measure, Staff staff) const
         notes.emplace_back (event, staff, getEventX (measure, event), alterationsInForce, keyAlterations);
         rolled.push_back (event.rolled);
         noteEvents.push_back (&event);
+
+        // Sharing the staff, each voice's stems go its own way, as far as its notes take them.
+        if (content.stemsUp.has_value())
+        {
+            notes.back().stemUp = *content.stemsUp;
+            notes.back().toMiddleLine = false;
+            notes.back().placeNoteheads();
+        }
     }
 
     const auto beamGroups = beamable ? groupBeams (noteEvents) : std::vector<std::vector<size_t>>();
@@ -2725,7 +2763,7 @@ void StaffView::drawStaff (juce::Graphics& g, int measure, Staff staff) const
             highest = juce::jmax (highest, note->positions.back());
         }
 
-        const auto stemUp = middleLine - lowest > highest - middleLine;
+        const auto stemUp = content.stemsUp.value_or (middleLine - lowest > highest - middleLine);
         const auto direction = stemUp ? -1.0f : 1.0f;
 
         for (auto* note : beamed)
@@ -2766,11 +2804,12 @@ void StaffView::drawStaff (juce::Graphics& g, int measure, Staff staff) const
         y1 += direction * shift;
         y2 += direction * shift;
 
-        // A beam over notes far from the staff still reaches the middle line.
+        // A beam over notes far from the staff still reaches the middle line, unless it's one
+        // voice's of two.
         const auto middleY = getY (staff, middleLine);
         const auto innerEdge = stemUp ? juce::jmax (y1, y2) - middleY : middleY - juce::jmin (y1, y2);
 
-        if (innerEdge > 0.0f)
+        if (innerEdge > 0.0f && ! content.hasOtherVoice())
         {
             y1 += direction * innerEdge;
             y2 += direction * innerEdge;
@@ -2813,7 +2852,7 @@ void StaffView::drawStaff (juce::Graphics& g, int measure, Staff staff) const
 
         for (auto* note : tuplet)
         {
-            note->stemUp = middleLine - lowest > highest - middleLine;
+            note->stemUp = content.stemsUp.value_or (middleLine - lowest > highest - middleLine);
             note->placeNoteheads();
         }
     }
@@ -2835,7 +2874,7 @@ void StaffView::drawStaff (juce::Graphics& g, int measure, Staff staff) const
             std::optional<int> editedPosition;
 
             for (const auto& edited : editChain)
-                if (edited.staff == staff && edited.measure == measure && juce::exactlyEqual (notes[i].onset, edited.beat))
+                if (edited.staff == staff && edited.voice == content.voice && edited.measure == measure && juce::exactlyEqual (notes[i].onset, edited.beat))
                     editedPosition = edited.pitch.step - getBottomLineStep (staff);
 
             drawNote (g, staff, notes[i], rolled[i], editedPosition, editColour);
@@ -2849,6 +2888,7 @@ void StaffView::drawStaff (juce::Graphics& g, int measure, Staff staff) const
         // changed to the hovered one's. A click on a note of its own selects it instead, so it's
         // red only under the eraser.
         if (hoverNote.has_value() && ! hoverHintHidden && hoverNote->staff == staff && hoverNote->measure == measure
+            && (hoverNote->voice == content.voice || content.source != StaffContent::Source::notes)
             && (erasing || content.source != StaffContent::Source::notes))
             if (const auto under = findNoteUnder (*hoverNote); ! under.has_value() || under->pitch.alter == hoverNote->pitch.alter)
                 highlightedPosition = hoverNote->pitch.step - getBottomLineStep (staff);
@@ -2872,7 +2912,7 @@ void StaffView::drawStaff (juce::Graphics& g, int measure, Staff staff) const
         const auto selectedPosition = [&] (size_t i) -> std::optional<int>
         {
             if (selectedNote.has_value() && selectedNote->part == part && selectedNote->staff == staff && selectedNote->measure == measure
-                && content.source == StaffContent::Source::notes && std::abs (notes[i].onset - selectedNote->beat) < 1.0e-9)
+                && selectedNote->voice == content.voice && content.source == StaffContent::Source::notes && std::abs (notes[i].onset - selectedNote->beat) < 1.0e-9)
                 if (const auto position = selectedNote->pitch.step - getBottomLineStep (staff);
                     std::find (notes[i].positions.begin(), notes[i].positions.end(), position) != notes[i].positions.end())
                     return position;
@@ -2889,13 +2929,13 @@ void StaffView::drawStaff (juce::Graphics& g, int measure, Staff staff) const
                 return heads;
 
             const auto wholeTuplet = noteEvents[i]->tupletStart.has_value()
-                                  && isItemSelected ({ WrittenItem::Kind::tuplet, staff, measure, *noteEvents[i]->tupletStart });
+                                  && isItemSelected ({ WrittenItem::Kind::tuplet, staff, measure, *noteEvents[i]->tupletStart, {}, 0.0, content.voice });
 
             for (size_t head = 0; head < heads.size(); ++head)
                 heads[head] = wholeTuplet
                            || (! noteEvents[i]->tupletStart.has_value()
                                && isItemSelected ({ WrittenItem::Kind::note, staff, measure, notes[i].onset,
-                                                    { notes[i].positions[head] + getBottomLineStep (staff), notes[i].alters[head] } }));
+                                                    { notes[i].positions[head] + getBottomLineStep (staff), notes[i].alters[head] }, 0.0, content.voice }));
 
             return heads;
         };
@@ -2916,7 +2956,7 @@ void StaffView::drawStaff (juce::Graphics& g, int measure, Staff staff) const
 
             if (const auto start = noteEvents[i]->tupletStart)
             {
-                const auto pending = inProgress.has_value() && inProgress->staff == staff && inProgress->measure == measure
+                const auto pending = inProgress.has_value() && inProgress->staff == staff && inProgress->voice == content.voice && inProgress->measure == measure
                                   && juce::exactlyEqual (inProgress->beat, *start)
                                   && notes[i].onset > inProgress->getNoteOnset (tupletProgress->placed) - 1.0e-9;
 
@@ -3112,8 +3152,11 @@ void StaffView::drawStem (juce::Graphics& g, Staff staff, const NoteLayout& note
         const auto length = (stemLength + getExtraStemLength (flags)) * staffSpace;
         const auto middleY = getY (staff, middleLine);
 
-        end = note.stemUp ? juce::jmin (getY (staff, note.positions.back()) - length, middleY)
-                          : juce::jmax (getY (staff, note.positions.front()) + length, middleY);
+        end = note.stemUp ? getY (staff, note.positions.back()) - length
+                          : getY (staff, note.positions.front()) + length;
+
+        if (note.toMiddleLine)
+            end = note.stemUp ? juce::jmin (end, middleY) : juce::jmax (end, middleY);
     }
 
     const auto start = note.stemUp ? getY (staff, note.positions.front()) - stemAttachmentOffset * staffSpace
@@ -3455,18 +3498,18 @@ void StaffView::drawGhostNote (juce::Graphics& g, const Note& note) const
     g.setColour (inkColour);
 }
 
-void StaffView::drawRest (juce::Graphics& g, Staff staff, float centreX, Duration duration) const
+void StaffView::drawRest (juce::Graphics& g, Staff staff, float centreX, Duration duration, int offset) const
 {
     // A whole rest hangs from the line above the middle one; the others sit across the middle.
     const auto glyph = getRestGlyph (duration);
-    const auto y = getY (staff, duration == Duration::whole ? middleLine + 2 : middleLine);
+    const auto y = getY (staff, (duration == Duration::whole ? middleLine + 2 : middleLine) + offset);
     drawCentred (g, glyph, centreX, y);
 
     // A dotted rest has its dot in the space above the middle line, after it.
     if (isDotted (duration))
     {
         const auto bounds = glyphs.getPath (glyph).getBounds();
-        glyphs.draw (g, Smufl::augmentationDot, { centreX + bounds.getWidth() / 2.0f + 0.3f * staffSpace, getY (staff, middleLine + 1) });
+        glyphs.draw (g, Smufl::augmentationDot, { centreX + bounds.getWidth() / 2.0f + 0.3f * staffSpace, getY (staff, middleLine + 1 + offset) });
     }
 }
 
@@ -3505,11 +3548,11 @@ std::optional<StaffView::RestSpot> StaffView::getRestAt (juce::Point<float> poin
 
 void StaffView::clickRest (const RestSpot& spot)
 {
-    if (score.getRestLength (part, spot.staff, spot.measure, spot.beat) == std::optional (spot.length))
+    if (score.getRestLength (part, spot.staff, spot.measure, spot.beat, spot.voice) == std::optional (spot.length))
     {
-        score.removeRest (part, spot.staff, spot.measure, spot.beat);
+        score.removeRest (part, spot.staff, spot.measure, spot.beat, spot.voice);
     }
-    else if (score.addRest (part, spot.staff, spot.measure, spot.beat, spot.length) && onPlaced != nullptr)
+    else if (score.addRest (part, spot.staff, spot.measure, spot.beat, spot.length, spot.voice) && onPlaced != nullptr)
     {
         const auto slot = (int) std::lround (spot.beat * Score::slotsPerBeat);
         const auto length = Score::fitNoteLength ((int) std::lround (spot.length * Score::slotsPerBeat),
@@ -3540,7 +3583,7 @@ void StaffView::drawHoverRest (juce::Graphics& g) const
         return;
 
     // The rest that's there is red instead, when a click would take it out.
-    if (score.getRestLength (part, hoverRest->staff, hoverRest->measure, hoverRest->beat) == std::optional (hoverRest->length))
+    if (score.getRestLength (part, hoverRest->staff, hoverRest->measure, hoverRest->beat, hoverRest->voice) == std::optional (hoverRest->length))
         return;
 
     // As long as it would be, fitted into what's left of the measure
@@ -4650,7 +4693,7 @@ void StaffView::mouseUp (const juce::MouseEvent& e)
         }
         else if (const auto to = getTieTarget (*edited, e.position))
         {
-            score.toggleTie (part, edited->staff, edited->measure, edited->beat, to->measure, to->beat, edited->pitch);
+            score.toggleTie (part, edited->staff, edited->measure, edited->beat, to->measure, to->beat, edited->pitch, edited->voice);
         }
         else
         {
@@ -4775,10 +4818,10 @@ void StaffView::mouseUp (const juce::MouseEvent& e)
         {
             auto changed = *selectedNote;
             changed.pitch = pressed->pitch;
-            changed.length = score.getNoteLength (part, changed.staff, changed.measure, changed.beat);
-            changed.staccato = score.isStaccato (part, changed.staff, changed.measure, changed.beat);
+            changed.length = score.getNoteLength (part, changed.staff, changed.measure, changed.beat, changed.voice);
+            changed.staccato = score.isStaccato (part, changed.staff, changed.measure, changed.beat, changed.voice);
 
-            score.removeNote (part, changed.staff, changed.measure, changed.beat, selectedNote->pitch);
+            score.removeNote (part, changed.staff, changed.measure, changed.beat, selectedNote->pitch, changed.voice);
             score.addNote (changed);
 
             hoverHintHidden = true;
@@ -4791,9 +4834,9 @@ void StaffView::mouseUp (const juce::MouseEvent& e)
 
         // Adding a note lets go of the one selected; selecting one keeps it.
         const auto selectedBefore = selectedNote;
-        const auto& pressedWritten = score.getNotes (part, pressed->staff, pressed->measure, pressed->beat);
+        const auto& pressedWritten = score.getNotes (part, pressed->staff, pressed->measure, pressed->beat, pressed->voice);
         const auto hadNote = std::find (pressedWritten.begin(), pressedWritten.end(), pressed->pitch) != pressedWritten.end()
-                          || score.getTuplet (part, pressed->staff, pressed->measure, pressed->beat).has_value();
+                          || score.getTuplet (part, pressed->staff, pressed->measure, pressed->beat, pressed->voice).has_value();
         clickNote (*pressed);
 
         if (! hadNote && selectedBefore.has_value() && onNoteSelected != nullptr)
@@ -4853,7 +4896,7 @@ std::optional<Tuplet> StaffView::getTupletInProgress() const
         return {};
 
     const auto& progress = *tupletProgress;
-    const auto tuplet = score.getTuplet (part, progress.staff, progress.measure, progress.beat);
+    const auto tuplet = score.getTuplet (part, progress.staff, progress.measure, progress.beat, progress.voice);
 
     if (! tuplet.has_value() || ! juce::exactlyEqual (tuplet->beat, progress.beat) || ! juce::exactlyEqual (tuplet->noteLength, *tupletNoteLength)
         || tuplet->getNumNotes() != tupletNotes)
@@ -4883,7 +4926,7 @@ std::optional<Note> StaffView::getTupletNoteAt (juce::Point<float> point) const
     {
         if (const auto spot = getNoteAt (point, noteBeats);
             spot.has_value() && spot->staff == tuplet->staff && spot->measure == tuplet->measure && isOverTuplet (*tuplet, point.x))
-            return Note { tuplet->staff, tuplet->measure, tuplet->getNoteOnset (tupletProgress->placed), spot->pitch, part, noteBeats, tuplet->staccato };
+            return Note { tuplet->staff, tuplet->measure, tuplet->getNoteOnset (tupletProgress->placed), spot->pitch, part, noteBeats, tuplet->staccato, tuplet->voice };
     }
 
     // Or the first of a new one, at the nearest beat, or step of its length if that's shorter,
@@ -4902,7 +4945,7 @@ std::optional<Note> StaffView::getTupletNoteAt (juce::Point<float> point) const
 void StaffView::placeTupletNote (const Note& note)
 {
     // The next of the tuplet being placed's notes, where it goes
-    if (const auto tuplet = getTupletInProgress(); tuplet.has_value() && tuplet->staff == note.staff && tuplet->measure == note.measure
+    if (const auto tuplet = getTupletInProgress(); tuplet.has_value() && tuplet->staff == note.staff && tuplet->voice == note.voice && tuplet->measure == note.measure
                                                      && juce::exactlyEqual (tuplet->getNoteOnset (tupletProgress->placed), note.beat))
     {
         auto changed = *tuplet;
@@ -4920,12 +4963,13 @@ void StaffView::placeTupletNote (const Note& note)
     }
 
     // Or a new one, all its notes the first's pitch until they're placed
-    const Tuplet tuplet { note.staff, note.measure, note.beat, part, note.length, std::vector<music::Pitch> ((size_t) tupletNotes, note.pitch), note.staccato };
+    const Tuplet tuplet { note.staff, note.measure, note.beat, part, note.length, std::vector<music::Pitch> ((size_t) tupletNotes, note.pitch), note.staccato,
+                          note.voice };
     tupletProgress.reset();
 
-    if (score.addTuplet (tuplet) || score.getTuplet (part, note.staff, note.measure, note.beat) == tuplet)
+    if (score.addTuplet (tuplet) || score.getTuplet (part, note.staff, note.measure, note.beat, note.voice) == tuplet)
     {
-        tupletProgress = TupletProgress { note.staff, note.measure, note.beat, 1 };
+        tupletProgress = TupletProgress { note.staff, note.measure, note.beat, 1, note.voice };
 
         if (onPlaced != nullptr)
             onPlaced (toScoreBeats (tuplet.measure, tuplet.getNoteOnset (1)));
@@ -4963,7 +5007,7 @@ std::optional<std::pair<Note, music::Pitch>> StaffView::findSemitoneNeighbourAt 
         if (event.tupletStart.has_value() || std::abs (point.x - getEventX (spot->measure, event)) > noteheadReachAcross * staffSpace)
             continue;
 
-        for (const auto& pitch : score.getNotes (part, spot->staff, spot->measure, event.onset))
+        for (const auto& pitch : score.getNotes (part, spot->staff, spot->measure, event.onset, spot->voice))
         {
             const auto offset = height - (float) (pitch.step - getBottomLineStep (spot->staff));
 
@@ -5017,7 +5061,7 @@ std::optional<Note> StaffView::getNoteToClickAt (juce::Point<float> point) const
             if (*end < score.getBeatsPerMeasure())
                 note->beat = *end;
             else if (note->measure + 1 < score.getNumMeasures())
-                note = Note { note->staff, note->measure + 1, 0.0, note->pitch, note->part, note->length, note->staccato };
+                note = Note { note->staff, note->measure + 1, 0.0, note->pitch, note->part, note->length, note->staccato, note->voice };
             else
                 note.reset();
         }
@@ -5066,13 +5110,13 @@ void StaffView::writeOutRandomChordWithout (int measure, Staff staff, double bea
     score.replaceChordWithNotes (part, measure, notes);
 }
 
-void StaffView::notifyPlaced (Staff staff, int measure, double beat)
+void StaffView::notifyPlaced (Staff staff, int measure, double beat, int placedVoice)
 {
     if (onPlaced == nullptr)
         return;
 
     // As long as they're shown, to the next point a note can start, or the end of the score
-    const auto next = score.getFollowingBeat (part, staff, measure, beat);
+    const auto next = score.getFollowingBeat (part, staff, measure, beat, placedVoice);
     onPlaced (next.has_value() ? toScoreBeats (next->first, next->second) : (double) (score.getNumMeasures() * score.getBeatsPerMeasure()));
 }
 
@@ -5125,23 +5169,23 @@ void StaffView::clickNote (const Note& note)
         }
     }
     // Clicking one of a tuplet's notes selects it.
-    else if (const auto tuplet = score.getTuplet (part, note.staff, note.measure, note.beat))
+    else if (const auto tuplet = score.getTuplet (part, note.staff, note.measure, note.beat, note.voice))
     {
         for (int i = 0; i < tuplet->getNumNotes(); ++i)
             if (std::abs (tuplet->getNoteOnset (i) - note.beat) < 1.0e-9 && tuplet->pitches[(size_t) i].step == note.pitch.step && onNoteSelected != nullptr)
-                onNoteSelected (Note { note.staff, note.measure, note.beat, tuplet->pitches[(size_t) i], part, tuplet->noteLength, tuplet->staccato });
+                onNoteSelected (Note { note.staff, note.measure, note.beat, tuplet->pitches[(size_t) i], part, tuplet->noteLength, tuplet->staccato, note.voice });
 
         hoverHintHidden = true;
         return;
     }
     // Clicking a note that's there, sharp or flat and all, selects it; clicking anywhere else,
     // including a little above or below a note, adds one, there with it if it's on its line or space.
-    else if (const auto& written = score.getNotes (part, note.staff, note.measure, note.beat);
+    else if (const auto& written = score.getNotes (part, note.staff, note.measure, note.beat, note.voice);
              std::find (written.begin(), written.end(), note.pitch) != written.end())
     {
         clickWrittenNote (Note { note.staff, note.measure, note.beat, note.pitch, part,
-                                 score.getNoteLength (part, note.staff, note.measure, note.beat),
-                                 score.isStaccato (part, note.staff, note.measure, note.beat) });
+                                 score.getNoteLength (part, note.staff, note.measure, note.beat, note.voice),
+                                 score.isStaccato (part, note.staff, note.measure, note.beat, note.voice), note.voice });
         hoverHintHidden = true;
         return;
     }
@@ -5149,7 +5193,7 @@ void StaffView::clickNote (const Note& note)
     {
         // While tying, it's tied to the note before it, if it's the same pitch.
         tieFromLast (note, false);
-        notifyPlaced (note.staff, note.measure, note.beat);
+        notifyPlaced (note.staff, note.measure, note.beat, note.voice);
     }
 
     // Show what the click did, rather than what another click would do.
@@ -5251,8 +5295,8 @@ void StaffView::eraseAt (juce::Point<float> point)
 
     // The tie first, as taking out its note would let go of it anyway.
     if (found.tie.has_value())
-        if (const auto next = score.getFollowingBeat (part, found.tie->staff, found.tie->measure, found.tie->beat))
-            score.toggleTie (part, found.tie->staff, found.tie->measure, found.tie->beat, next->first, next->second, found.tie->pitch);
+        if (const auto next = score.getFollowingBeat (part, found.tie->staff, found.tie->measure, found.tie->beat, found.tie->voice))
+            score.toggleTie (part, found.tie->staff, found.tie->measure, found.tie->beat, next->first, next->second, found.tie->pitch, found.tie->voice);
 
     if (found.hairpin.has_value())
         score.removeHairpin (part, found.hairpin->measure, found.hairpin->beat);
@@ -5289,10 +5333,10 @@ void StaffView::eraseAt (juce::Point<float> point)
 
         if (hasRandomChord (note.measure, note.beat) && score.chordUsesStaff (part, note.measure, note.staff))
             writeOutRandomChordWithout (note.measure, note.staff, note.beat, found.tone->midi);
-        else if (score.getTuplet (part, note.staff, note.measure, note.beat).has_value())
-            score.removeTuplet (part, note.staff, note.measure, note.beat);       // all together, as it's played
+        else if (score.getTuplet (part, note.staff, note.measure, note.beat, note.voice).has_value())
+            score.removeTuplet (part, note.staff, note.measure, note.beat, note.voice);       // all together, as it's played
         else if (! score.chordUsesStaff (part, note.measure, note.staff))
-            score.removeNote (part, note.staff, note.measure, note.beat, note.pitch);
+            score.removeNote (part, note.staff, note.measure, note.beat, note.pitch, note.voice);
         else if (const auto chordIndex = score.getChordIndexAt (part, note.measure, note.beat);
                  score.getChord (part, note.measure, chordIndex) != nullptr && score.getChord (part, note.measure, chordIndex)->style.staff == note.staff)
             score.toggleChordNote (part, note.measure, getChordToneOf (note.measure, note.beat, found.tone->midi),
@@ -5344,7 +5388,7 @@ std::optional<Note> StaffView::getTieableNoteAt (juce::Point<float> point) const
     if (! note.has_value() || score.chordUsesStaff (part, note->measure, note->staff))
         return {};
 
-    for (const auto& pitch : score.getNotes (part, note->staff, note->measure, note->beat))
+    for (const auto& pitch : score.getNotes (part, note->staff, note->measure, note->beat, note->voice))
     {
         if (pitch.step == note->pitch.step)
         {
@@ -5357,20 +5401,40 @@ std::optional<Note> StaffView::getTieableNoteAt (juce::Point<float> point) const
 }
 
 //==============================================================================
-std::optional<StaffView::TiePoint> StaffView::getTiePoint (int measure, Staff staff, double beat, music::Pitch pitch) const
+const StaffContent* StaffView::getVoiceContent (int measure, Staff staff, int voiceIndex) const
 {
     if (! juce::isPositiveAndBelow (measure, (int) measureLayouts.size()))
+        return nullptr;
+
+    const auto& content = measureLayouts[(size_t) measure].content;
+
+    if (voiceIndex == 0)
+        return &content.staves[(size_t) staff];
+
+    const auto& second = content.secondVoices[(size_t) staff];
+    return second.has_value() ? &*second : nullptr;
+}
+
+std::optional<StaffView::TiePoint> StaffView::getTiePoint (int measure, Staff staff, double beat, music::Pitch pitch, int voiceIndex) const
+{
+    const auto* content = getVoiceContent (measure, staff, voiceIndex);
+
+    if (content == nullptr)
         return {};
 
-    const auto& content = measureLayouts[(size_t) measure].content.staves[(size_t) staff];
-
-    for (const auto& event : content.events)
+    for (const auto& event : content->events)
     {
         if (event.isRest() || ! juce::exactlyEqual (event.onset, beat))
             continue;
 
         std::map<int, int> alterations;
-        const NoteLayout layout (event, staff, getEventX (measure, event), alterations, music::getKeyAlterations (score.getKey()));
+        NoteLayout layout (event, staff, getEventX (measure, event), alterations, music::getKeyAlterations (score.getKey()));
+
+        if (content->stemsUp.has_value())
+        {
+            layout.stemUp = *content->stemsUp;
+            layout.placeNoteheads();
+        }
 
         // The layout's notes are low to high, as the event's are.
         auto tones = event.tones;
@@ -5448,16 +5512,18 @@ std::vector<StaffView::TieShape> StaffView::getTieShapes (int firstMeasure, int 
     for (auto measure = juce::jmax (0, firstMeasure); measure <= lastMeasure && measure < (int) measureLayouts.size(); ++measure)
     {
         for (auto staff : { Staff::treble, Staff::bass })
+        for (const auto* voiceContent : measureLayouts[(size_t) measure].content.getVoices (staff))
         {
             // Notes clicked in are tied as the score has them, and a chord's in its rhythm as they're written.
-            const auto& content = measureLayouts[(size_t) measure].content.staves[(size_t) staff];
+            const auto& content = *voiceContent;
+            const auto tieVoice = content.voice;
             const auto byHand = content.source == StaffContent::Source::notes;
 
             for (const auto& [onset, pitch] : content.tiedNotes)
             {
-                const auto next = byHand ? score.getFollowingBeat (part, staff, measure, onset) : getFollowingWrittenBeat (measure, staff, onset);
-                const auto from = getTiePoint (measure, staff, onset, pitch);
-                const auto to = next.has_value() ? getTiePoint (next->first, staff, next->second, pitch) : std::nullopt;
+                const auto next = byHand ? score.getFollowingBeat (part, staff, measure, onset, tieVoice) : getFollowingWrittenBeat (measure, staff, onset);
+                const auto from = getTiePoint (measure, staff, onset, pitch, tieVoice);
+                const auto to = next.has_value() ? getTiePoint (next->first, staff, next->second, pitch, tieVoice) : std::nullopt;
 
                 if (! from.has_value() || ! to.has_value())
                     continue;
@@ -5486,7 +5552,7 @@ std::vector<StaffView::TieShape> StaffView::getTieShapes (int firstMeasure, int 
                         end.x = juce::jmin (lineRight + 1.0f * staffSpace, start.x + 3.0f * staffSpace);
                 }
 
-                shapes.push_back ({ Note { staff, measure, onset, pitch, part, 1.0 }, start, end, from->upwards, byHand });
+                shapes.push_back ({ Note { staff, measure, onset, pitch, part, 1.0, false, tieVoice }, start, end, from->upwards, byHand });
             }
         }
     }
@@ -5530,7 +5596,7 @@ void StaffView::drawTieDrag (juce::Graphics& g) const
     auto onTarget = false;
 
     if (const auto to = getTieableNoteAt (dragPoint); to.has_value() && to->staff == tieFrom->staff && to->pitch == tieFrom->pitch
-                                                      && score.getFollowingBeat (part, to->staff, tieFrom->measure, tieFrom->beat)
+                                                      && score.getFollowingBeat (part, to->staff, tieFrom->measure, tieFrom->beat, to->voice)
                                                              == std::optional<std::pair<int, double>> ({ to->measure, to->beat }))
     {
         if (const auto point = getTiePoint (to->measure, to->staff, to->beat, to->pitch))

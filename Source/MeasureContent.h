@@ -61,6 +61,18 @@ struct StaffContent
 
     /** The tuplets written on it, in order. Their notes are among the events. */
     std::vector<Tuplet> tuplets;
+
+    /** Which of the staff's voices it is: 0 for the first, 1 for the second. */
+    int voice = 0;
+
+    /** Which way its stems go, where the staff has two voices in the measure: up for the first,
+        and down for the second, whose rests go lower, the first's higher. Nothing for a staff
+        with one voice, its stems going whichever way suits its notes.
+    */
+    std::optional<bool> stemsUp;
+
+    /** Whether it shares its staff with another voice */
+    bool hasOtherVoice() const noexcept { return stemsUp.has_value(); }
 };
 
 /** Everything written in a measure, worked out from the score. */
@@ -77,6 +89,23 @@ struct MeasureContent
     };
 
     std::array<StaffContent, 2> staves;
+
+    /** Each staff's second voice, where it has anything in the measure: notes, tuplets or rests
+        written in, with rests in the gaps between them. A staff whose measure has a chord has
+        none shown.
+    */
+    std::array<std::optional<StaffContent>, 2> secondVoices;
+
+    /** A staff's voices, the first, and the second if it has one in the measure */
+    std::vector<const StaffContent*> getVoices (Staff staff) const
+    {
+        std::vector<const StaffContent*> voices { &staves[(size_t) staff] };
+
+        if (const auto& second = secondVoices[(size_t) staff])
+            voices.push_back (&*second);
+
+        return voices;
+    }
     std::vector<ChordPlayed> chords;     // the measure's chord, or its two halves', those with notes
 
     /** The chord playing at a beat, if there's one with notes then. */
