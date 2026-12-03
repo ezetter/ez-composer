@@ -723,6 +723,9 @@ private:
     */
     std::vector<Note> planScale (const Note& start, juce::Random*) const;
 
+    /** The saved rhythm being placed, planned from a note, in its voice */
+    RhythmPlan planRhythmInVoice (const Note& start) const;
+
     /** Adds notes from the scale from a note, in place of any starting where they go, adding
         measures if they run past the end. Measures where a chord has the staff are left alone.
     */

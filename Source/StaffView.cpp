@@ -581,7 +581,7 @@ std::vector<Note> StaffView::planScale (const Note& start, juce::Random* randomT
         // The scale's notes are the key signature's.
         const auto length = Score::fitNoteLength (settings.length, slotsPerMeasure - slot);
         notes.push_back ({ start.staff, measure, (double) slot / Score::slotsPerBeat, { step, keyAlterations[(size_t) music::mod (step, 7)] },
-                           part, (double) length / Score::slotsPerBeat, start.staccato });
+                           part, (double) length / Score::slotsPerBeat, start.staccato, start.voice });
 
         if ((slot += length) >= slotsPerMeasure)
         {
@@ -640,10 +640,24 @@ void StaffView::setRhythmPlacement (std::optional<RhythmPlacement> placement)
     repaint();
 }
 
+RhythmPlan StaffView::planRhythmInVoice (const Note& start) const
+{
+    // In the voice of the note it starts from, the one chosen
+    auto plan = planRhythm (rhythmPlacement->rhythm, rhythmPlacement->times, start, score.getBeatsPerMeasure());
+
+    for (auto& placed : plan.notes)
+        placed.note.voice = start.voice;
+
+    for (auto& tuplet : plan.tuplets)
+        tuplet.voice = start.voice;
+
+    return plan;
+}
+
 void StaffView::placeRhythm (const Note& start)
 {
-    const auto plan = planRhythm (rhythmPlacement->rhythm, rhythmPlacement->times, start, score.getBeatsPerMeasure());
-    score.placeNotes (part, plan.spans, plan.notes);
+    const auto plan = planRhythmInVoice (start);
+    score.placeNotes (part, plan.spans, plan.notes, start.voice);
 
     for (const auto& tuplet : plan.tuplets)
         score.addTuplet (tuplet);
@@ -659,7 +673,7 @@ void StaffView::drawRhythmHint (juce::Graphics& g) const
 
     // Faint notes where they'd go, with faint ties, in the measures there are, but those a chord
     // has the staff in
-    const auto plan = planRhythm (rhythmPlacement->rhythm, rhythmPlacement->times, *scaleHover, score.getBeatsPerMeasure());
+    const auto plan = planRhythmInVoice (*scaleHover);
     const auto& notes = plan.notes;
     const auto shown = [&] (const Note& note) { return note.measure < score.getNumMeasures() && ! score.chordUsesStaff (part, note.measure, note.staff); };
 
@@ -1165,7 +1179,7 @@ void StaffView::drawPassageHint (juce::Graphics& g, const Passage& passage, int 
 
     for (const auto& note : passage.notes)
         if (const auto at = locate (start + note.start))
-            drawGhostNote (g, { note.staff, at->first, at->second, note.pitch, part, (double) note.length / Score::slotsPerBeat, note.staccato });
+            drawGhostNote (g, { note.staff, at->first, at->second, note.pitch, part, (double) note.length / Score::slotsPerBeat, note.staccato, note.voice });
 
     for (const auto& tuplet : passage.tuplets)
         for (int i = 0; i < (int) tuplet.pitches.size(); ++i)
@@ -1174,15 +1188,25 @@ void StaffView::drawPassageHint (juce::Graphics& g, const Passage& passage, int 
 
             if (const auto at = locate (start + tuplet.start + i * length / (int) tuplet.pitches.size()))
                 drawGhostNote (g, { tuplet.staff, at->first, at->second, tuplet.pitches[(size_t) i], part,
-                                    (double) tuplet.noteLength / Score::slotsPerBeat, tuplet.staccato });
+                                    (double) tuplet.noteLength / Score::slotsPerBeat, tuplet.staccato, tuplet.voice });
         }
+
+    // A staff's second voice in it puts the first's rests up and its own down.
+    std::array<bool, 2> hasSecondVoice {};
+
+    for (const auto& note : passage.notes)     hasSecondVoice[(size_t) note.staff] = hasSecondVoice[(size_t) note.staff] || note.voice > 0;
+    for (const auto& rest : passage.rests)     hasSecondVoice[(size_t) rest.staff] = hasSecondVoice[(size_t) rest.staff] || rest.voice > 0;
+    for (const auto& tuplet : passage.tuplets) hasSecondVoice[(size_t) tuplet.staff] = hasSecondVoice[(size_t) tuplet.staff] || tuplet.voice > 0;
 
     for (const auto& rest : passage.rests)
         if (const auto at = locate (start + rest.start))
         {
+            const auto duration = getDurationForBeats ((double) Score::fitNoteLength (rest.length, slotsPerMeasure - (start + rest.start) % slotsPerMeasure)
+                                                       / Score::slotsPerBeat);
+            const auto isLong = duration == Duration::whole || duration == Duration::half || duration == Duration::dottedHalf;
+            const auto offset = rest.voice > 0 ? (isLong ? -4 : -2) : hasSecondVoice[(size_t) rest.staff] ? 2 : 0;
             g.setColour (hoverColour);
-            drawRest (g, rest.staff, getOnsetX (at->first, at->second),
-                      getDurationForBeats ((double) Score::fitNoteLength (rest.length, slotsPerMeasure - (start + rest.start) % slotsPerMeasure) / Score::slotsPerBeat));
+            drawRest (g, rest.staff, getOnsetX (at->first, at->second), duration, offset);
         }
 
     g.setColour (inkColour);
@@ -3599,7 +3623,7 @@ void StaffView::drawGhostNote (juce::Graphics& g, const Note& note) const
 
     // A staccato note has its dot away from where its stem would be.
     if (note.staccato)
-        drawStaccatoDot (g, note.staff, left + width / 2.0f, getStaccatoDotPosition (position, position, position < middleLine));
+        drawStaccatoDot (g, note.staff, left + width / 2.0f, getStaccatoDotPosition (position, position, note.voice == 0 && position < middleLine));
 
     g.setColour (inkColour);
 }
@@ -3656,11 +3680,13 @@ std::optional<StaffView::RestSpot> StaffView::getRestAt (juce::Point<float> poin
     if (! spot.has_value())
         return {};
 
-    // Over a rest written in, it's that one, if it's as long, which a click takes out.
-    if (const auto written = findWrittenRestAt (spot->staff, spot->measure, point.x); written.has_value() && juce::exactlyEqual (written->length, noteLength))
+    // Over a rest written in, in the voice chosen, it's that one, if it's as long, which a click
+    // takes out.
+    if (const auto written = findWrittenRestAt (spot->staff, spot->measure, point.x, point.y);
+        written.has_value() && written->voice == voice && juce::exactlyEqual (written->length, noteLength))
         return written;
 
-    return RestSpot { spot->staff, spot->measure, spot->beat, noteLength };
+    return RestSpot { spot->staff, spot->measure, spot->beat, noteLength, voice };
 }
 
 void StaffView::clickRest (const RestSpot& spot)
@@ -3706,8 +3732,14 @@ void StaffView::drawHoverRest (juce::Graphics& g) const
     // As long as it would be, fitted into what's left of the measure
     const auto slots = Score::fitNoteLength ((int) std::lround (hoverRest->length * Score::slotsPerBeat),
                                              (int) std::lround ((score.getBeatsPerMeasure() - hoverRest->beat) * Score::slotsPerBeat));
+    // Up or down, as its voice's rests go where the staff has two
+    const auto duration = getDurationForBeats ((double) slots / Score::slotsPerBeat);
+    const auto isLong = duration == Duration::whole || duration == Duration::half || duration == Duration::dottedHalf;
+    const auto* first = getVoiceContent (hoverRest->measure, hoverRest->staff, 0);
+    const auto offset = hoverRest->voice > 0 ? (isLong ? -4 : -2) : first != nullptr && first->hasOtherVoice() ? 2 : 0;
+
     g.setColour (hoverColour);
-    drawRest (g, hoverRest->staff, getOnsetX (hoverRest->measure, hoverRest->beat), getDurationForBeats ((double) slots / Score::slotsPerBeat));
+    drawRest (g, hoverRest->staff, getOnsetX (hoverRest->measure, hoverRest->beat), duration, offset);
     g.setColour (inkColour);
 }
 

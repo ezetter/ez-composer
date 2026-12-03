@@ -675,7 +675,7 @@ bool Score::putNote (const Note& note)
     return true;
 }
 
-void Score::placeNotes (int part, const std::array<std::optional<juce::Range<int>>, 2>& clearedByStaff, const std::vector<PlacedNote>& notes)
+void Score::placeNotes (int part, const std::array<std::optional<juce::Range<int>>, 2>& clearedByStaff, const std::vector<PlacedNote>& notes, int voice)
 {
     const auto slotsPerMeasure = getSlotsPerMeasure();
     const auto toAbsolute = [&] (int measure, double beat) { return measure * slotsPerMeasure + toSlot (beat); };
@@ -701,7 +701,7 @@ void Score::placeNotes (int part, const std::array<std::optional<juce::Range<int
     // Nothing left in the way on their staves
     for (auto staff : { Staff::treble, Staff::bass })
         if (const auto& span = clearedByStaff[(size_t) staff]; span.has_value() && ! span->isEmpty())
-            clearStretch (part, staff, *span);
+            clearStretch (part, staff, *span, voice);
 
     for (const auto& placed : notes)
     {

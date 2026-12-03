@@ -564,8 +564,9 @@ public:
         their staves for a stretch, in 64ths from the start of the score: notes starting in it are
         taken out, and one held over into it ends where it starts. Adds measures at the end, in
         every part, for any that go past it. Measures where a chord has the staff are left alone.
+        What's cleared is in one of the staves' voices.
     */
-    void placeNotes (int part, const std::array<std::optional<juce::Range<int>>, 2>& clearedByStaff, const std::vector<PlacedNote>&);
+    void placeNotes (int part, const std::array<std::optional<juce::Range<int>>, 2>& clearedByStaff, const std::vector<PlacedNote>&, int voice = 0);
 
     /** The notes starting at one point of one staff, lowest first. */
     const std::vector<music::Pitch>& getNotes (int part, Staff, int measure, double beat, int voice = 0) const;
