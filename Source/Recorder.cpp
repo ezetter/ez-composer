@@ -52,11 +52,6 @@ void Recorder::keyDown (int midiNote, int page, double beat, int partId)
     if (start >= getScoreSlots (piece.getPage (page)))
         return;
 
-    // Notes held on the same page and staff, from earlier, end where this one starts.
-    for (auto& key : held)
-        if (key.page == page && key.partId == partId && key.staff == staff && key.start < start)
-            key.cut = juce::jmin (key.cut.value_or (start), start);
-
     held.push_back ({ midiNote, partId, staff, page, beat, start, {} });
 }
 
@@ -67,17 +62,39 @@ void Recorder::keyUp (int midiNote, int page, double beat)
     if (key == held.end())
         return;
 
-    const auto released = *key;
+    auto released = *key;
     held.erase (key);
+
+    if (page == released.page)
+        cutLegato (released, (int) std::lround (beat * Score::slotsPerBeat / grid) * grid);
+
     write (released, page == released.page ? beat : -1.0);
 }
 
 void Recorder::finish (std::optional<std::pair<int, double>> pageAndBeat)
 {
-    const auto keys = std::exchange (held, {});
+    auto keys = held;
+
+    // Legato into one another, as they would have been let go of then
+    for (auto& key : keys)
+        if (pageAndBeat.has_value() && pageAndBeat->first == key.page)
+            cutLegato (key, (int) std::lround (pageAndBeat->second * Score::slotsPerBeat / grid) * grid);
+
+    held.clear();
 
     for (const auto& key : keys)
         write (key, pageAndBeat.has_value() && pageAndBeat->first == key.page ? pageAndBeat->second : -1.0);
+
+    // The next recording's keys don't make chords with these.
+    written.clear();
+}
+
+void Recorder::cutLegato (HeldKey& key, int endSlot) const
+{
+    for (const auto& next : held)
+        if (next.page == key.page && next.partId == key.partId && next.staff == key.staff && next.start > key.start
+            && endSlot - next.start <= grid)
+            key.cut = juce::jmin (key.cut.value_or (next.start), next.start);
 }
 
 void Recorder::write (const HeldKey& key, double endBeat)
@@ -113,8 +130,16 @@ void Recorder::write (const HeldKey& key, double endBeat)
         }
     }
 
-    // The notes it's written as, by where they start and how long they are, in 64ths from the start of the score
-    std::vector<std::pair<int, int>> written;
+    // The notes it's written as, by where they start and how long they are, in 64ths from the start
+    // of the score, and the voice each went in
+    std::vector<std::tuple<int, int, int>> notes;
+    WrittenKey thisKey { key.partId, key.staff, key.page, key.start, {} };
+
+    // A key that went down with it, which it makes a chord with
+    const auto partner = std::find_if (written.begin(), written.end(), [&] (const WrittenKey& other)
+    {
+        return other.partId == key.partId && other.staff == key.staff && other.page == key.page && other.start == key.start;
+    });
 
     for (auto at = key.start; at < end;)
     {
@@ -136,7 +161,8 @@ void Recorder::write (const HeldKey& key, double endBeat)
             auto room = juce::jmin (barline, key.cut.value_or (barline));
 
             for (auto later = end; later < room; later += grid)
-                if (! score.getNotes (part, key.staff, measure, toBeats (later % slotsPerMeasure)).empty())
+                if (! score.getNotes (part, key.staff, measure, toBeats (later % slotsPerMeasure)).empty()
+                    || ! score.getNotes (part, key.staff, measure, toBeats (later % slotsPerMeasure), 1).empty())
                     room = later;
 
             length = getNearestLength (end - at, room - at);
@@ -149,8 +175,34 @@ void Recorder::write (const HeldKey& key, double endBeat)
             continue;
         }
 
-        score.addNote ({ key.staff, measure, toBeats (slot), pitch, part, toBeats (length) });
-        written.push_back ({ at, length });
+        // With a key that went down with it, in its voice, as a chord, as long as this; or in the
+        // voice it goes in as played
+        Note note { key.staff, measure, toBeats (slot), pitch, part, toBeats (length) };
+        std::optional<int> voice;
+
+        if (partner != written.end())
+            for (const auto& [partnerMeasure, partnerSlot, partnerVoice] : partner->notes)
+                if (partnerMeasure == measure && partnerSlot == slot)
+                    voice = partnerVoice;
+
+        if (voice.has_value())
+        {
+            note.voice = *voice;
+            score.addNote (note);
+        }
+        else
+        {
+            voice = score.addNoteInItsVoice (note, true);
+        }
+
+        // Where it went in the end, if it's there
+        for (int each = 0; each < Score::numVoices; ++each)
+            if (const auto& there = score.getNotes (part, key.staff, measure, toBeats (slot), each);
+                std::find (there.begin(), there.end(), pitch) != there.end())
+                voice = each;
+
+        notes.push_back ({ at, length, voice.value_or (0) });
+        thisKey.notes.push_back ({ measure, slot, voice.value_or (0) });
 
         // In its last measure, it's the one note, however long it's written.
         if (lastMeasure)
@@ -159,14 +211,17 @@ void Recorder::write (const HeldKey& key, double endBeat)
         at += length;
     }
 
-    for (size_t i = 1; i < written.size(); ++i)
+    // Tied across the barlines, where its notes are in one voice
+    for (size_t i = 1; i < notes.size(); ++i)
     {
-        const auto [from, fromLength] = written[i - 1];
-        const auto to = written[i].first;
+        const auto [from, fromLength, fromVoice] = notes[i - 1];
+        const auto [to, toLength, toVoice] = notes[i];
         const auto fromMeasure = writtenMeasure (from), toMeasure = writtenMeasure (to);
         const auto fromBeat = toBeats (from % slotsPerMeasure), toBeat = toBeats (to % slotsPerMeasure);
 
-        if (from + fromLength == to && ! score.isTied (part, key.staff, fromMeasure, fromBeat, pitch))
-            score.toggleTie (part, key.staff, fromMeasure, fromBeat, toMeasure, toBeat, pitch);
+        if (from + fromLength == to && fromVoice == toVoice && ! score.isTied (part, key.staff, fromMeasure, fromBeat, pitch, fromVoice))
+            score.toggleTie (part, key.staff, fromMeasure, fromBeat, toMeasure, toBeat, pitch, fromVoice);
     }
+
+    written.push_back (std::move (thisKey));
 }

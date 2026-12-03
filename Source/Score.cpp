@@ -2356,7 +2356,7 @@ namespace
 }
 
 Score::VoiceChoice Score::chooseVoice (int part, Staff staff, int measure, double beat, double length, Adding adding,
-                                       std::optional<music::Pitch> pitch) const
+                                       std::optional<music::Pitch> pitch, bool asPlayed) const
 {
     const auto slots = getSlotsPerMeasure();
     const auto slot = toSlot (beat);
@@ -2423,8 +2423,8 @@ Score::VoiceChoice Score::chooseVoice (int part, Staff staff, int measure, doubl
     const auto startsTogether = std::any_of (firstInTheWay.begin(), firstInTheWay.end(), [&] (const VoiceItem& item) { return item.start == slot; });
 
     // A note held from before, or starting later, is cut short or taken out, as it always was,
-    // unless the measure has a second voice already for it to go in.
-    if (! startsTogether)
+    // unless the measure has a second voice already for it to go in, or it was played over it.
+    if (! startsTogether && ! asPlayed)
         return { secondInTheWay.empty() && ! second.empty() ? 1 : 0, false };
 
     // The first voice's notes it's with: their highest and lowest steps
@@ -2498,9 +2498,9 @@ void Score::moveFirstVoiceDown (int part, Staff staff, int measure, int from, in
     }
 }
 
-std::optional<int> Score::addNoteInItsVoice (Note note)
+std::optional<int> Score::addNoteInItsVoice (Note note, bool asPlayed)
 {
-    const auto choice = chooseVoice (note.part, note.staff, note.measure, note.beat, note.length, Adding::note, note.pitch);
+    const auto choice = chooseVoice (note.part, note.staff, note.measure, note.beat, note.length, Adding::note, note.pitch, asPlayed);
 
     // The note may already be there, in either voice.
     for (int voice = 0; voice < numVoices; ++voice)

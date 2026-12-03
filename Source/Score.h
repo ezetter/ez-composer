@@ -423,14 +423,17 @@ public:
         first voice's note is held goes in the second, rather than cutting the held note short.
         Where both voices have something else there, it's the one it's on the side of: under the
         first voice's notes, the second. A pitch is the note's, or for a rest, how high it's put.
+        As played, recording, a note also makes a second voice with notes it starts during, or
+        that start while it lasts, as a key held while others are played does.
     */
-    VoiceChoice chooseVoice (int part, Staff, int measure, double beat, double length, Adding, std::optional<music::Pitch>) const;
+    VoiceChoice chooseVoice (int part, Staff, int measure, double beat, double length, Adding, std::optional<music::Pitch>,
+                             bool asPlayed = false) const;
 
     /** Adds a note as addNote() does, in the voice chooseVoice() gives it, moving the first
         voice's notes down first if it says to. Returns the voice it went in, or nothing if it
         changed nothing.
     */
-    std::optional<int> addNoteInItsVoice (Note);
+    std::optional<int> addNoteInItsVoice (Note, bool asPlayed = false);
 
     /** Adds a rest as addRest() does, in the voice chooseVoice() gives it, as high as a pitch. */
     std::optional<int> addRestInItsVoice (int part, Staff, int measure, double beat, double length, std::optional<music::Pitch>);
