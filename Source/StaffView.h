@@ -342,16 +342,17 @@ public:
         std::optional<Note> tie;                        // the note a tie there is from
         std::optional<std::pair<int, double>> dynamic;  // the measure and beat of a dynamic there
         std::optional<HairpinMark> hairpin;
+        std::optional<SlurMark> slur;
         std::optional<PedalSpan> pedal;
         std::optional<std::pair<int, music::Repeat>> repeat;    // the measure of a repeat sign there, and which it is
         std::optional<int> ending;                              // a measure of an ending whose bracket's there
         std::optional<RestSpot> rest;                           // a rest written in, there
 
-        bool isEmpty() const { return ! note.has_value() && ! tie.has_value() && ! dynamic.has_value() && ! hairpin.has_value() && ! pedal.has_value()
+        bool isEmpty() const { return ! note.has_value() && ! tie.has_value() && ! dynamic.has_value() && ! hairpin.has_value() && ! slur.has_value() && ! pedal.has_value()
                                       && ! repeat.has_value() && ! ending.has_value() && ! rest.has_value(); }
         bool operator== (const Erasable& other) const
         {
-            return note == other.note && tie == other.tie && dynamic == other.dynamic && hairpin == other.hairpin && pedal == other.pedal
+            return note == other.note && tie == other.tie && dynamic == other.dynamic && hairpin == other.hairpin && slur == other.slur && pedal == other.pedal
                 && repeat == other.repeat && ending == other.ending && rest == other.rest;
         }
     };
@@ -621,6 +622,54 @@ private:
     */
     juce::Range<float> getHairpinSpan (int measure, double beat, double end) const;
     void drawHairpins (juce::Graphics&) const;
+
+    //==============================================================================
+    /** Whether the slur's chosen, for dragging out slurs */
+    bool isSlurChosen() const;
+
+    /** Where a slur's drawn: its ends, how far the curve's pulled out from the line between them, and which way */
+    struct SlurShape
+    {
+        juce::Point<float> start, end;
+        float bow = 0.0f;
+        bool above = true;
+    };
+
+    /** A slur's notes, as laid out: each measure and event, on its staff and in its voice, from its first note to its last */
+    std::vector<std::pair<int, const StaffEvent*>> getSlurNotes (const SlurMark&) const;
+
+    /** Where a slur's drawn: over its notes, or under them where all their stems go up, or for one
+        of two voices, the first's over and the second's under, from just past its first note to
+        its last, bowed out enough to clear the notes, and their stems, between.
+    */
+    std::optional<SlurShape> getSlurShape (const SlurMark&) const;
+
+    /** A slur's curve, thickest in the middle and fine at its ends, to fill */
+    juce::Path getSlurPath (const SlurShape&) const;
+
+    /** Whether a point's on a slur's curve */
+    bool isOnSlur (const SlurShape&, juce::Point<float>) const;
+
+    void drawSlurs (juce::Graphics&) const;
+
+    /** The note a slur dragged from a point starts on, as a slur with no length: the note nearest
+        across, on the staff under it, in either voice, the nearer up or down where both have one
+        there, if it's within reach across. Or, given where a slur's dragged from, the note it ends
+        on: the nearest across on its staff, in its voice.
+    */
+    std::optional<SlurMark> findSlurNoteAt (juce::Point<float>, std::optional<SlurMark> from = {}) const;
+
+    /** The slur drawn at a point, if any */
+    std::optional<SlurMark> findSlurAt (juce::Point<float>) const;
+
+    /** A slur being dragged out: from the note it starts on to the one it's got to */
+    struct SlurDrag
+    {
+        SlurMark from, to;
+
+        /** The slur it marks, either way round, or nothing while it's on one note */
+        std::optional<SlurMark> getSlur (int beatsPerMeasure) const;
+    };
     void drawHairpin (juce::Graphics&, music::Hairpin, juce::Range<float> span) const;
 
     double toScoreBeats (int measure, double beat) const;               // in beats from the start of the score
@@ -922,6 +971,8 @@ private:
     std::optional<int> hoverRepeat, pressedRepeat;  // where a click would mark the repeat sign chosen, or take it out
     std::optional<HairpinMark> hoverHairpin, pressedHairpin;     // the hairpin under the mouse, and one a click would take out
     std::optional<HairpinDrag> hairpinDrag;
+    std::optional<SlurMark> hoverSlur, pressedSlur;     // the slur under the mouse, and one a click would take out
+    std::optional<SlurDrag> slurDrag;
     bool erasing = false, erasingStroke = false;    // the eraser's chosen, and its button's down
     bool selecting = false, movingMeasures = false;
     std::optional<std::pair<int, int>> measureSelection;    // shown as selected, from one measure to another

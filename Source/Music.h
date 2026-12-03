@@ -288,8 +288,11 @@ namespace music
     */
     enum class Repeat { start, end, endings };
 
-    /** Something marked on the score to say how it's played: a dynamic, a hairpin, the pedal, or
-        a repeat sign.
+    /** A slur: a curve over or under notes on one staff, played legato, the last a little detached. */
+    enum class Slur { slur };
+
+    /** Something marked on the score to say how it's played: a dynamic, a hairpin, a slur, the
+        pedal, or a repeat sign.
     */
-    using Marking = std::variant<Dynamic, Hairpin, Pedal, Repeat>;
+    using Marking = std::variant<Dynamic, Hairpin, Pedal, Repeat, Slur>;
 }

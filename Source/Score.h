@@ -165,6 +165,24 @@ struct HairpinMark
     }
 };
 
+/** A slur in one of a score's parts: over or under the notes on one of its staves, in one of its
+    voices, from the first note's start to the last's, which can be in a later measure.
+*/
+struct SlurMark
+{
+    Staff staff;
+    int voice = 0;
+    int measure;
+    double beat;            // where its first note starts, from the start of the measure, in steps of a 64th note
+    double length;          // in beats, to where its last note starts
+
+    bool operator== (const SlurMark& other) const
+    {
+        return staff == other.staff && voice == other.voice && measure == other.measure && juce::exactlyEqual (beat, other.beat)
+            && juce::exactlyEqual (length, other.length);
+    }
+};
+
 /** A time the sustain pedal is held down in one of a score's parts, from when it goes down to when
     it comes up, in beats from the start of the score.
 */
@@ -763,6 +781,21 @@ public:
     /** Takes out the hairpin starting at a point, if there is one. */
     void removeHairpin (int part, int measure, double beat);
 
+    /** A part's slurs, in order, those whose last notes the score has room for. Ones starting
+        on beats a shorter time signature leaves out aren't included, but are kept.
+    */
+    std::vector<SlurMark> getSlurs (int part) const;
+
+    /** Marks a slur, from one note to a later one. It takes the place of the part's other slurs on
+        its staff and in its voice that it overlaps, though one can end on the note the next
+        starts on. Returns false, changing nothing, if it's no longer than nothing, or goes past
+        the end of the score.
+    */
+    bool setSlur (int part, const SlurMark&);
+
+    /** Takes out the slur starting at a point on a staff, in a voice, if there is one. */
+    bool removeSlur (int part, Staff, int measure, double beat, int voice = 0);
+
     /** When a part's sustain pedal is down, in order. One put down and not lifted is held until
         it's put down again, or to the end of the score. Marks on beats a shorter time signature
         leaves out aren't included, but are kept.
@@ -1030,6 +1063,15 @@ private:
         bool operator== (const HairpinStart&) const = default;
     };
 
+    /** A slur, where it starts: which voice it's over, and how many 64th notes it is to where its last note starts. */
+    struct SlurStart
+    {
+        int voice = 0;
+        int length;
+
+        bool operator== (const SlurStart&) const = default;
+    };
+
     /** Where a staff's voice is kept in a measure's notes, lengths, ties, staccato, rests and
         tuplets: the treble's first voice, the bass's, the treble's second, then the bass's.
     */
@@ -1057,6 +1099,7 @@ private:
         std::array<std::array<int, maxSlotsPerMeasure>, numLanes> rests {};      // how many 64ths a rest written there lasts, or 0
         std::array<std::optional<music::Dynamic>, maxSlotsPerMeasure> dynamics;      // by 64th note, for both staves
         std::array<std::optional<HairpinStart>, maxSlotsPerMeasure> hairpins;      // starting at each 64th
+        std::array<std::array<std::optional<SlurStart>, maxSlotsPerMeasure>, 2> slurs;     // by staff, starting at each 64th
         std::array<juce::uint8, maxSlotsPerMeasure> pedalMarks {};                 // at each 64th: pedalUp, then pedalDown, or neither
         std::optional<MeasureChord> chord;          // the measure's, or its first half's or third's
         std::optional<MeasureChord> secondChord;    // the second half's or third's, when the first lasts half or a third of the measure

@@ -1489,6 +1489,81 @@ void Score::removeHairpin (int part, int measure, double beat)
     sendSynchronousChangeMessage();
 }
 
+std::vector<SlurMark> Score::getSlurs (int part) const
+{
+    const auto slotsPerMeasure = getSlotsPerMeasure();
+    const auto scoreEnd = getNumMeasures() * slotsPerMeasure;
+    std::vector<SlurMark> slurs;
+
+    if (! juce::isPositiveAndBelow (part, getNumParts()))
+        return slurs;
+
+    for (int measure = 0; measure < getNumMeasures(); ++measure)
+        for (auto staff : { Staff::treble, Staff::bass })
+            for (int slot = 0; slot < slotsPerMeasure; ++slot)
+                if (const auto& slur = getMeasure (part, measure).slurs[(size_t) staff][(size_t) slot];
+                    slur.has_value() && measure * slotsPerMeasure + slot + slur->length < scoreEnd)
+                    slurs.push_back ({ staff, slur->voice, measure, toBeats (slot), toBeats (slur->length) });
+
+    std::stable_sort (slurs.begin(), slurs.end(), [] (const SlurMark& a, const SlurMark& b)
+    {
+        return a.measure != b.measure ? a.measure < b.measure : a.beat < b.beat;
+    });
+
+    return slurs;
+}
+
+bool Score::setSlur (int part, const SlurMark& slur)
+{
+    const auto slotsPerMeasure = getSlotsPerMeasure();
+    const auto slot = toSlot (slur.beat);
+    const auto length = toSlot (slur.length);
+
+    if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (slur.measure, getNumMeasures())
+        || ! juce::isPositiveAndBelow (slot, slotsPerMeasure) || length <= 0)
+        return false;
+
+    // In 64ths from the start of the score, to where its last note starts, which has to be in the score
+    const auto start = slur.measure * slotsPerMeasure + slot;
+    const auto end = start + length;
+
+    if (end >= getNumMeasures() * slotsPerMeasure)
+        return false;
+
+    const SlurStart written { juce::jlimit (0, numVoices - 1, slur.voice), length };
+
+    if (getMeasure (part, slur.measure).slurs[(size_t) slur.staff][(size_t) slot] == written)
+        return false;
+
+    // The slurs it overlaps on its staff, in its voice, make way for it.
+    for (const auto& other : getSlurs (part))
+    {
+        const auto otherStart = other.measure * slotsPerMeasure + toSlot (other.beat);
+
+        if (other.staff == slur.staff && other.voice == written.voice && otherStart < end && otherStart + toSlot (other.length) > start)
+            getMeasure (part, other.measure).slurs[(size_t) other.staff][(size_t) toSlot (other.beat)].reset();
+    }
+
+    getMeasure (part, slur.measure).slurs[(size_t) slur.staff][(size_t) slot] = written;
+    sendSynchronousChangeMessage();
+    return true;
+}
+
+bool Score::removeSlur (int part, Staff staff, int measure, double beat, int voice)
+{
+    if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (measure, getNumMeasures()))
+        return false;
+
+    auto& slur = getMeasure (part, measure).slurs[(size_t) staff][(size_t) juce::jlimit (0, maxSlotsPerMeasure - 1, toSlot (beat))];
+
+    if (! slur.has_value() || slur->voice != voice)
+        return false;
+
+    slur.reset();
+    sendSynchronousChangeMessage();
+    return true;
+}
+
 std::vector<PedalSpan> Score::getPedals (int part) const
 {
     // Walking through the marks in order: down starts one, up ends it, and another down without
@@ -2555,7 +2630,14 @@ void Score::tidyVoices()
                 const auto firstLane = getLane (staff, 0), secondLane = getLane (staff, 1);
 
                 if (! target.hasAnythingIn (secondLane))
+                {
+                    // Slurs over a second voice that's gone are the first's.
+                    for (auto& slur : target.slurs[(size_t) staff])
+                        if (slur.has_value() && slur->voice == 1)
+                            slur->voice = 0;
+
                     continue;
+                }
 
                 const auto getEnd = [&] (size_t lane, int slot)
                 {
@@ -2603,12 +2685,18 @@ void Score::tidyVoices()
 
                     moveToVoice (target, staff, slot, 1, 0);
                 }
+
+                // With nothing left in the second voice, its slurs are the first's.
+                if (! target.hasAnythingIn (secondLane))
+                    for (auto& slur : target.slurs[(size_t) staff])
+                        if (slur.has_value() && slur->voice == 1)
+                            slur->voice = 0;
             }
 }
 
 bool Score::isPartEmpty (int part) const
 {
-    if (hasNotes (part) || ! getHairpins (part).empty() || ! getPedals (part).empty())
+    if (hasNotes (part) || ! getHairpins (part).empty() || ! getSlurs (part).empty() || ! getPedals (part).empty())
         return false;
 
     for (const auto& measure : parts[(size_t) part].measures)
@@ -2787,7 +2875,9 @@ namespace
     // 28: chords lasting half a measure, two to a measure
     // 29: chords lasting a third of a 3/4 measure, three to a measure
     // 30: chords lasting a quarter of a 4/4 measure, four to a measure
-    constexpr int formatVersion = 31;
+    // 31: a second voice on each staff
+    // 32: slurs
+    constexpr int formatVersion = 32;
 
     juce::var notesToJSON (const std::vector<music::KeyboardNote>& notes)
     {
@@ -3277,6 +3367,29 @@ juce::var Score::toJSON (bool withPartIds) const
         if (! hairpins.isEmpty())
             measureObject->setProperty ("hairpins", hairpins);
 
+        // The slurs starting in the measure: on which staff, over which voice, at which 64th, and
+        // how many 64ths to where the last note starts
+        juce::Array<juce::var> slurs;
+
+        for (auto staff : { Staff::treble, Staff::bass })
+        {
+            for (int slot = 0; slot < maxSlotsPerMeasure; ++slot)
+            {
+                if (const auto& slur = measure.slurs[(size_t) staff][(size_t) slot])
+                {
+                    auto* slurObject = new juce::DynamicObject();
+                    slurObject->setProperty ("staff", staff == Staff::treble ? "treble" : "bass");
+                    slurObject->setProperty ("voice", slur->voice);
+                    slurObject->setProperty ("at", slot);
+                    slurObject->setProperty ("length", slur->length);
+                    slurs.add (slurObject);
+                }
+            }
+        }
+
+        if (! slurs.isEmpty())
+            measureObject->setProperty ("slurs", slurs);
+
         // The pedal marks: at which 64th, and whether the pedal comes up, goes down, or both
         juce::Array<juce::var> pedals;
 
@@ -3511,6 +3624,19 @@ juce::Result Score::loadJSON (const juce::var& json)
 
                     if (slot >= 0 && length > 0 && (type == "crescendo" || type == "decrescendo"))
                         measure.hairpins[(size_t) slot] = HairpinStart { type == "crescendo" ? music::Hairpin::crescendo : music::Hairpin::decrescendo, length };
+                }
+            }
+
+            if (const auto* slurs = item.getProperty ("slurs", {}).getArray())
+            {
+                for (const auto& slur : *slurs)
+                {
+                    const auto slot = readInt (slur.getProperty ("at", {}), 0, maxSlotsPerMeasure - 1, -1);
+                    const auto length = readInt (slur.getProperty ("length", {}), 1, std::numeric_limits<int>::max(), 0);
+                    const auto staff = slur.getProperty ("staff", {}).toString();
+
+                    if (slot >= 0 && length > 0 && (staff == "treble" || staff == "bass"))
+                        measure.slurs[staff == "treble" ? 0 : 1][(size_t) slot] = SlurStart { readInt (slur.getProperty ("voice", {}), 0, numVoices - 1, 0), length };
                 }
             }
 

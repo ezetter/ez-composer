@@ -10,7 +10,7 @@
 #include <optional>
 
 /** Small buttons, side by side, showing the dynamics from ppp to fff, then a crescendo and a
-    decrescendo hairpin, then the sustain pedal, then start and end repeat signs and first and
+    decrescendo hairpin, then a slur, then the sustain pedal, then start and end repeat signs and first and
     second endings, for choosing one
     for the score to mark. Clicking the chosen one again goes back to none. Only one group shows
     at a time: the dynamics and hairpins, the repeat signs and endings, or the pedal.
@@ -20,7 +20,7 @@ class DynamicPicker final : public juce::Component
 public:
     DynamicPicker();
 
-    /** The dynamic or hairpin chosen, if any. */
+    /** The dynamic, hairpin, slur or other marking chosen, if any. */
     std::optional<music::Marking> getChoice() const noexcept { return choice; }
 
     /** Chooses a dynamic or hairpin, or none, without calling onChange. */
@@ -60,7 +60,7 @@ private:
     };
 
     MusicGlyphs glyphs;
-    std::array<std::unique_ptr<MarkingButton>, music::allDynamics.size() + 6> buttons;
+    std::array<std::unique_ptr<MarkingButton>, music::allDynamics.size() + 7> buttons;
     std::optional<music::Marking> choice;
     Group shownGroup = Group::dynamics;
 

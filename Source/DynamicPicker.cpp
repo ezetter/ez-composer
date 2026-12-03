@@ -40,6 +40,9 @@ namespace
                        ? juce::String ("Start repeat: click a measure to start a passage that plays twice, in every instrument, or click one to remove it.")
                        : juce::String ("End repeat: click a measure to end a passage that plays twice, in every instrument, or click one to remove it.");
 
+        if (std::holds_alternative<music::Slur> (marking))
+            return "Slur: its notes are played legato, and the last a little detached. Drag from one note to another on a staff to mark one, or click one to remove it.";
+
         if (std::holds_alternative<music::Pedal> (marking))
             return "Sustain pedal, which holds notes on: click under an instrument's lower staff to put it down, and again to lift it.";
 
@@ -58,9 +61,10 @@ DynamicPicker::DynamicPicker()
         const auto shown = i < numDynamics ? music::Marking (music::allDynamics[i])
                          : i == numDynamics ? music::Marking (music::Hairpin::crescendo)
                          : i == numDynamics + 1 ? music::Marking (music::Hairpin::decrescendo)
-                         : i == numDynamics + 2 ? music::Marking (music::Pedal::sustain)
-                         : i == numDynamics + 3 ? music::Marking (music::Repeat::start)
-                         : i == numDynamics + 4 ? music::Marking (music::Repeat::end)
+                         : i == numDynamics + 2 ? music::Marking (music::Slur::slur)
+                         : i == numDynamics + 3 ? music::Marking (music::Pedal::sustain)
+                         : i == numDynamics + 4 ? music::Marking (music::Repeat::start)
+                         : i == numDynamics + 5 ? music::Marking (music::Repeat::end)
                                                 : music::Marking (music::Repeat::endings);
         auto& button = buttons[i];
         button = std::make_unique<MarkingButton> (glyphs, shown);
@@ -107,13 +111,13 @@ void DynamicPicker::showGroup (Group group)
 
 juce::Rectangle<int> DynamicPicker::getIdealBounds() const
 {
-    // The dynamics have the hairpins a little apart after them.
+    // The dynamics have the hairpins a little apart after them, and the slur a little apart after those.
     auto count = 0;
 
     for (const auto& button : buttons)
         count += getGroup (button->marking) == shownGroup ? 1 : 0;
 
-    return { count * buttonWidth + juce::jmax (0, count - 1) * gap + (shownGroup == Group::dynamics ? groupGap : 0), buttonHeight };
+    return { count * buttonWidth + juce::jmax (0, count - 1) * gap + (shownGroup == Group::dynamics ? 2 * groupGap : 0), buttonHeight };
 }
 
 void DynamicPicker::resized()
@@ -125,7 +129,8 @@ void DynamicPicker::resized()
         if (getGroup (button->marking) != shownGroup)
             continue;
 
-        if (std::holds_alternative<music::Hairpin> (button->marking) && std::get<music::Hairpin> (button->marking) == music::Hairpin::crescendo)
+        if ((std::holds_alternative<music::Hairpin> (button->marking) && std::get<music::Hairpin> (button->marking) == music::Hairpin::crescendo)
+            || std::holds_alternative<music::Slur> (button->marking))
             x += groupGap;
 
         button->setBounds (x, 0, buttonWidth, buttonHeight);
@@ -196,6 +201,20 @@ void DynamicPicker::MarkingButton::paintButton (juce::Graphics& g, bool highligh
         for (auto dy : { -0.17f, 0.17f })
             g.fillEllipse (juce::Rectangle<float> (3.0f, 3.0f).withCentre ({ dotX + direction * 0.5f, area.getCentreY() + dy * area.getHeight() }));
 
+        return;
+    }
+
+    // A slur: an arch, thickest in the middle
+    if (std::holds_alternative<music::Slur> (marking))
+    {
+        const auto halfWidth = 0.32f * (float) getWidth(), rise = 0.24f * (float) getHeight();
+        const juce::Point<float> left (centre.x - halfWidth, centre.y + rise / 2.0f), right (centre.x + halfWidth, centre.y + rise / 2.0f);
+        juce::Path arch;
+        arch.startNewSubPath (left);
+        arch.quadraticTo ({ centre.x, centre.y - 1.5f * rise }, right);
+        arch.quadraticTo ({ centre.x, centre.y - 1.5f * rise + 3.0f }, left);
+        arch.closeSubPath();
+        g.fillPath (arch);
         return;
     }
 

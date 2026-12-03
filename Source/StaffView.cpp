@@ -525,6 +525,8 @@ void StaffView::setMarking (std::optional<music::Marking> newMarking)
     erasing = false;
     hoverErasable = {};
     hoverHairpin.reset();
+    hoverSlur.reset();
+    slurDrag.reset();
     hoverRepeat.reset();
     setMouseCursor (juce::MouseCursor::NormalCursor);
     setHoverNote ({});
@@ -2477,6 +2479,7 @@ void StaffView::paint (juce::Graphics& g)
     drawHoverNote (g);
     drawHoverRest (g);
     drawMoveHint (g);
+    drawSlurs (g);
     drawHairpins (g);
     drawPedals (g);
     drawHoverDynamic (g);
@@ -3717,7 +3720,7 @@ std::optional<StaffView::RestSpot> StaffView::findWrittenRestAt (Staff staff, in
 
                     nearest = RestSpot { staff, measure, event.onset,
                                          score.getRestLength (part, staff, measure, event.onset, content->voice).value_or (getBeats (event.duration)),
-                                         content->voice };
+                                         content->voice, std::nullopt };
                     nearestDistance = distance;
                 }
 
@@ -4089,6 +4092,265 @@ void StaffView::drawHairpin (juce::Graphics& g, music::Hairpin hairpin, juce::Ra
     g.strokePath (wedge, juce::PathStrokeType (0.14f * staffSpace, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
 }
 
+//==============================================================================
+bool StaffView::isSlurChosen() const
+{
+    return marking.has_value() && std::holds_alternative<music::Slur> (*marking);
+}
+
+namespace
+{
+    // How near a note's start, in beats, counts as at it: within half a 64th, so a slur marked
+    // at a tuplet's note, which needn't start on a 64th, still finds it.
+    constexpr double slurNoteTolerance = 0.5 / Score::slotsPerBeat;
+}
+
+std::optional<SlurMark> StaffView::SlurDrag::getSlur (int beatsPerMeasure) const
+{
+    const auto toSlots = [&] (const SlurMark& point) { return (int) std::lround ((point.measure * beatsPerMeasure + point.beat) * Score::slotsPerBeat); };
+    const auto fromSlot = toSlots (from), toSlot = toSlots (to);
+
+    if (fromSlot == toSlot || from.staff != to.staff || from.voice != to.voice)
+        return {};
+
+    const auto& first = fromSlot < toSlot ? from : to;
+    const auto slotsPerMeasure = beatsPerMeasure * Score::slotsPerBeat;
+    const auto start = juce::jmin (fromSlot, toSlot);
+    return SlurMark { first.staff, first.voice, start / slotsPerMeasure, (double) (start % slotsPerMeasure) / Score::slotsPerBeat,
+                      (double) std::abs (toSlot - fromSlot) / Score::slotsPerBeat };
+}
+
+std::vector<std::pair<int, const StaffEvent*>> StaffView::getSlurNotes (const SlurMark& slur) const
+{
+    std::vector<std::pair<int, const StaffEvent*>> notes;
+    const auto start = toScoreBeats (slur.measure, slur.beat), end = start + slur.length;
+    const auto beatsPerMeasure = score.getBeatsPerMeasure();
+
+    for (auto measure = slur.measure; measure < (int) measureLayouts.size() && measure * beatsPerMeasure <= end + slurNoteTolerance; ++measure)
+        if (const auto* content = getVoiceContent (measure, slur.staff, slur.voice))
+            for (const auto& event : content->events)
+                if (const auto at = toScoreBeats (measure, event.onset);
+                    ! event.isRest() && at > start - slurNoteTolerance && at < end + slurNoteTolerance)
+                    notes.push_back ({ measure, &event });
+
+    return notes;
+}
+
+std::optional<StaffView::SlurShape> StaffView::getSlurShape (const SlurMark& slur) const
+{
+    if (! juce::isPositiveAndBelow (slur.measure, (int) measureLayouts.size()))
+        return {};
+
+    const auto notes = getSlurNotes (slur);
+    const auto* content = getVoiceContent (slur.measure, slur.staff, slur.voice);
+    const auto shared = content != nullptr && content->hasOtherVoice();
+
+    // Each note's layout, as it's drawn, with its stem's way
+    std::vector<NoteLayout> layouts;
+
+    for (const auto& [measure, event] : notes)
+        if (const auto* eventContent = getVoiceContent (measure, slur.staff, slur.voice))
+            layouts.push_back (layOutEvent (*event, slur.staff, measure, *eventContent));
+
+    // Sharing the staff, the first voice's over and the second's under; otherwise over, unless
+    // every stem goes up.
+    const auto above = shared ? slur.voice == 0
+                              : ! (! layouts.empty() && std::all_of (layouts.begin(), layouts.end(), [] (const NoteLayout& l) { return l.stemUp; }));
+    const auto direction = above ? -1.0f : 1.0f;
+
+    // How far a note reaches the slur's way: past its notehead, or its stem's end if its stem
+    // goes that way
+    const auto reach = [&] (const NoteLayout& layout)
+    {
+        const auto head = getY (slur.staff, above ? layout.positions.back() : layout.positions.front()) + direction * 0.5f * staffSpace;
+        const auto hasStem = layout.duration != Duration::whole;
+
+        if (! hasStem || layout.stemUp != above)
+            return head;
+
+        const auto middle = getY (slur.staff, middleLine);
+        const auto tip = head + direction * (stemLength - 0.5f) * staffSpace;
+        return above ? juce::jmin (tip, layout.toMiddleLine ? middle : tip) : juce::jmax (tip, layout.toMiddleLine ? middle : tip);
+    };
+
+    const auto endX = toScoreBeats (slur.measure, slur.beat) + slur.length;
+    const auto [lastMeasure, lastBeat] = fromScoreBeats (endX);
+    const auto lastAt = [&] (bool first)
+    {
+        // At its note, or where it would be, if it's not there
+        if (! layouts.empty())
+        {
+            const auto& layout = first ? layouts.front() : layouts.back();
+            const auto onsetMatches = std::abs (toScoreBeats (notes[first ? 0 : notes.size() - 1].first, layout.onset)
+                                                - (first ? toScoreBeats (slur.measure, slur.beat) : endX)) < slurNoteTolerance;
+
+            if (onsetMatches)
+                return juce::Point<float> (layout.centreX + (first ? 0.15f : -0.15f) * staffSpace, reach (layout) + direction * 0.4f * staffSpace);
+        }
+
+        const auto measure = first ? slur.measure : juce::jmin (lastMeasure, (int) measureLayouts.size() - 1);
+        const auto beat = first ? slur.beat : lastBeat;
+        return juce::Point<float> (getOnsetX (measure, beat), getY (slur.staff, above ? topLine + 1 : -1));
+    };
+
+    SlurShape shape { lastAt (true), lastAt (false), 0.0f, above };
+    const auto length = shape.end.x - shape.start.x;
+
+    if (length <= 0.0f)
+        return {};
+
+    // Bowed out a little more the longer it is, and enough to clear the notes between, with a
+    // little room: the curve's this far out at a fraction t of the way along, three times the
+    // bow times t times 1 - t.
+    auto bow = juce::jlimit (0.8f * staffSpace, 2.0f * staffSpace, 0.1f * length) / 0.75f;
+
+    for (size_t i = 1; i + 1 < layouts.size(); ++i)
+    {
+        const auto t = juce::jlimit (0.08f, 0.92f, (layouts[i].centreX - shape.start.x) / length);
+        const auto lineY = shape.start.y + (shape.end.y - shape.start.y) * t;
+        const auto needed = (reach (layouts[i]) + direction * 0.5f * staffSpace - lineY) * direction;
+        bow = juce::jmax (bow, needed / (3.0f * t * (1.0f - t)));
+    }
+
+    shape.bow = juce::jmin (bow, 6.0f * staffSpace);
+    return shape;
+}
+
+juce::Path StaffView::getSlurPath (const SlurShape& shape) const
+{
+    // Two curves with their control points a third and two thirds of the way along, the inner
+    // pulled out less, so it's this thick in the middle
+    const auto direction = shape.above ? -1.0f : 1.0f;
+    const auto thickness = 0.16f * staffSpace / 0.75f;
+    const auto along = [&] (float t, float bow)
+    {
+        return juce::Point<float> (shape.start.x + (shape.end.x - shape.start.x) * t,
+                                   shape.start.y + (shape.end.y - shape.start.y) * t + direction * bow);
+    };
+
+    juce::Path path;
+    path.startNewSubPath (shape.start);
+    path.cubicTo (along (1.0f / 3.0f, shape.bow), along (2.0f / 3.0f, shape.bow), shape.end);
+    path.cubicTo (along (2.0f / 3.0f, shape.bow - thickness), along (1.0f / 3.0f, shape.bow - thickness), shape.start);
+    path.closeSubPath();
+    return path;
+}
+
+bool StaffView::isOnSlur (const SlurShape& shape, juce::Point<float> point) const
+{
+    const auto direction = shape.above ? -1.0f : 1.0f;
+
+    for (int i = 0; i <= 24; ++i)
+    {
+        const auto t = (float) i / 24.0f;
+        const juce::Point<float> onCurve (shape.start.x + (shape.end.x - shape.start.x) * t,
+                                          shape.start.y + (shape.end.y - shape.start.y) * t + direction * 3.0f * shape.bow * t * (1.0f - t));
+
+        if (onCurve.getDistanceFrom (point) <= 0.6f * staffSpace)
+            return true;
+    }
+
+    return false;
+}
+
+void StaffView::drawSlurs (juce::Graphics& g) const
+{
+    for (const auto& slur : score.getSlurs (part))
+    {
+        if (const auto shape = getSlurShape (slur))
+        {
+            // Under the mouse, a click will take it out, so it's red, as it is under the eraser.
+            const auto clickRemoves = isSlurChosen() && ! slurDrag.has_value() && hoverSlur == slur;
+            const auto underEraser = erasing && hoverErasable.slur == slur;
+            g.setColour (clickRemoves || underEraser ? removalColour : inkColour);
+            g.fillPath (getSlurPath (*shape));
+        }
+    }
+
+    // The one being dragged out
+    if (slurDrag.has_value())
+    {
+        if (const auto slur = slurDrag->getSlur (score.getBeatsPerMeasure()))
+        {
+            if (const auto shape = getSlurShape (*slur))
+            {
+                g.setColour (hoverColour);
+                g.fillPath (getSlurPath (*shape));
+            }
+        }
+    }
+
+    g.setColour (inkColour);
+}
+
+std::optional<SlurMark> StaffView::findSlurNoteAt (juce::Point<float> point, std::optional<SlurMark> from) const
+{
+    if (measureLayouts.empty())
+        return {};
+
+    const auto staffDivide = getStaffTop (Staff::treble) + (staffHeight + staffGap / 2.0f) * staffSpace;
+    const auto staff = from.has_value() ? from->staff : point.y < staffDivide ? Staff::treble : Staff::bass;
+
+    // Near the measure under the point, or the nearest, for a drag that's gone past either end
+    auto near = findMeasure (point.x);
+
+    if (near < 0)
+        near = point.x < measureLayouts.front().x ? 0 : (int) measureLayouts.size() - 1;
+
+    std::optional<SlurMark> found;
+    auto nearest = std::numeric_limits<float>::max();
+
+    for (auto measure = juce::jmax (0, near - 1); measure <= near + 1 && measure < (int) measureLayouts.size(); ++measure)
+    {
+        for (int voice = 0; voice < Score::numVoices; ++voice)
+        {
+            const auto* content = getVoiceContent (measure, staff, voice);
+
+            if (content == nullptr || (from.has_value() && from->voice != voice))
+                continue;
+
+            for (const auto& event : content->events)
+            {
+                if (event.isRest())
+                    continue;
+
+                const auto across = std::abs (point.x - getEventX (measure, event));
+
+                if (! from.has_value() && across > 1.5f * staffSpace)
+                    continue;
+
+                // Up or down, to the nearest of its noteheads, where there's a choice of voice
+                auto upOrDown = 0.0f;
+
+                if (! from.has_value())
+                {
+                    upOrDown = std::numeric_limits<float>::max();
+
+                    for (const auto& tone : event.tones)
+                        upOrDown = juce::jmin (upOrDown, std::abs (point.y - getY (staff, tone.pitch.step - getBottomLineStep (staff))));
+                }
+
+                if (const auto distance = across + 0.5f * upOrDown; distance < nearest)
+                {
+                    nearest = distance;
+                    found = SlurMark { staff, voice, measure, event.onset, 0.0 };
+                }
+            }
+        }
+    }
+
+    return found;
+}
+
+std::optional<SlurMark> StaffView::findSlurAt (juce::Point<float> point) const
+{
+    for (const auto& slur : score.getSlurs (part))
+        if (const auto shape = getSlurShape (slur); shape.has_value() && isOnSlur (*shape, point))
+            return slur;
+
+    return {};
+}
+
 void StaffView::drawHairpins (juce::Graphics& g) const
 {
     for (const auto& hairpin : score.getHairpins (part))
@@ -4297,6 +4559,22 @@ void StaffView::mouseMove (const juce::MouseEvent& e)
         return;
     }
 
+    // With the slur chosen, one under the mouse is red, as a click takes it out, and over a note,
+    // a slur can be dragged from it.
+    if (isSlurChosen())
+    {
+        if (const auto over = findSlurAt (e.position); over != hoverSlur)
+        {
+            hoverSlur = over;
+            repaint();
+        }
+
+        setMouseCursor (hoverSlur.has_value()                           ? juce::MouseCursor::PointingHandCursor
+                        : findSlurNoteAt (e.position).has_value()       ? juce::MouseCursor::CrosshairCursor
+                                                                        : juce::MouseCursor::NormalCursor);
+        return;
+    }
+
     // With a hairpin chosen, one under the mouse is highlighted, and its end can be dragged.
     const auto overHairpin = getChosenHairpin().has_value() ? findHairpinAt (e.position) : std::nullopt;
     const auto newHoverHairpin = overHairpin.has_value() ? std::optional (overHairpin->first) : std::nullopt;
@@ -4340,9 +4618,10 @@ void StaffView::mouseExit (const juce::MouseEvent&)
     if (! movedChordNote.has_value())
         setChordNoteHover ({});
 
-    if (hoverHairpin.has_value())
+    if (hoverHairpin.has_value() || hoverSlur.has_value())
     {
         hoverHairpin.reset();
+        hoverSlur.reset();
         repaint();
     }
 }
@@ -4359,6 +4638,8 @@ void StaffView::mouseDown (const juce::MouseEvent& e)
     pressedRepeat.reset();
     pressedHairpin.reset();
     hairpinDrag.reset();
+    pressedSlur.reset();
+    slurDrag.reset();
     tieFrom.reset();
     editedNote.reset();
     editedChain.clear();
@@ -4520,6 +4801,19 @@ void StaffView::mouseDown (const juce::MouseEvent& e)
     if (getChosenDynamic().has_value())
     {
         pressedDynamic = getDynamicPointAt (e.position);
+        return;
+    }
+
+    // With the slur chosen, a click on a slur takes it out, and dragging from a note marks one,
+    // when the mouse is let go.
+    if (isSlurChosen())
+    {
+        pressedSlur = findSlurAt (e.position);
+
+        if (! pressedSlur.has_value())
+            if (const auto from = findSlurNoteAt (e.position))
+                slurDrag = SlurDrag { *from, *from };
+
         return;
     }
 
@@ -4688,6 +4982,21 @@ void StaffView::mouseDrag (const juce::MouseEvent& e)
 
             hoverHintHidden = true;
             repaint();
+        }
+
+        return;
+    }
+
+    // A slur reaches to the note nearest across, on its staff, in its voice.
+    if (slurDrag.has_value())
+    {
+        if (e.mouseWasDraggedSinceMouseDown())
+        {
+            if (const auto to = findSlurNoteAt (e.position, slurDrag->from); to.has_value() && to != slurDrag->to)
+            {
+                slurDrag->to = *to;
+                repaint();
+            }
         }
 
         return;
@@ -4926,6 +5235,8 @@ void StaffView::mouseUp (const juce::MouseEvent& e)
     const auto repeatMeasure = pressedRepeat;
     const auto clickedHairpin = pressedHairpin;
     const auto drag = hairpinDrag;
+    const auto clickedSlur = std::exchange (pressedSlur, std::nullopt);
+    const auto draggedSlur = std::exchange (slurDrag, std::nullopt);
     pressedNote.reset();
     pressedDynamic.reset();
     pressedPedal.reset();
@@ -4963,6 +5274,19 @@ void StaffView::mouseUp (const juce::MouseEvent& e)
             score.setRepeatEnd (*repeatMeasure, ! score.hasRepeatEnd (*repeatMeasure));
 
         hoverHintHidden = true;
+        return;
+    }
+
+    // A click on a slur takes it out, and a drag from one note to another marks one.
+    if (isSlurChosen())
+    {
+        if (! e.mouseWasDraggedSinceMouseDown() && clickedSlur.has_value())
+            score.removeSlur (part, clickedSlur->staff, clickedSlur->measure, clickedSlur->beat, clickedSlur->voice);
+        else if (const auto slur = draggedSlur.has_value() ? draggedSlur->getSlur (score.getBeatsPerMeasure()) : std::nullopt)
+            score.setSlur (part, *slur);
+
+        hoverSlur = findSlurAt (e.position);
+        repaint();
         return;
     }
 
@@ -5502,6 +5826,9 @@ StaffView::Erasable StaffView::findErasableAt (juce::Point<float> point) const
     if (const auto hairpin = findHairpinAt (point))
         found.hairpin = hairpin->first;
 
+    // A slur, anywhere along its curve
+    found.slur = findSlurAt (point);
+
     // A repeat sign, anywhere on its lines or dots
     if (point.y >= getStaffTop (Staff::treble) - 0.5f * staffSpace && point.y <= getStaffTop (Staff::bass) + (staffHeight + 0.5f) * staffSpace)
         for (int m = juce::jmax (0, nearMeasure - 1); m <= nearMeasure + 1 && m < score.getNumMeasures(); ++m)
@@ -5539,6 +5866,9 @@ void StaffView::eraseAt (juce::Point<float> point)
 
     if (found.hairpin.has_value())
         score.removeHairpin (part, found.hairpin->measure, found.hairpin->beat);
+
+    if (found.slur.has_value())
+        score.removeSlur (part, found.slur->staff, found.slur->measure, found.slur->beat, found.slur->voice);
 
     if (found.rest.has_value())
         score.removeRest (part, found.rest->staff, found.rest->measure, found.rest->beat, found.rest->voice);

@@ -24,6 +24,15 @@ namespace
     // silent for the rest, so it's detached from the note after it.
     constexpr double staccatoProportion = 0.5;
 
+    // A slurred note is played legato, held on this long into the next note, in seconds, as a
+    // pianist's finger stays down until the next key's played, but never longer than half its length.
+    constexpr double legatoOverlap = 0.04;
+
+    // A slur's last note is let go a little early, detached from the next: by this much of its
+    // length, but no more than slurEndMaxGap seconds.
+    constexpr double slurEndGapProportion = 0.2;
+    constexpr double slurEndMaxGap = 0.1;
+
 
     /** A note sounding from one time to another, in seconds. */
     struct Sounding
@@ -624,6 +633,30 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
     // to hold them on through it, rather than playing it again
     std::map<std::pair<size_t, int>, size_t> tiedOn;
 
+    // The slurs, from where their first notes start to where their last notes do, in beats from
+    // the start of the score
+    const auto beatsPerMeasure = (double) score.getBeatsPerMeasure();
+    const auto slurs = score.getSlurs (part);
+
+    /** How a slur has a note played: in one, legato, or as its last note, detached a little */
+    enum class Slurred { no, legato, last };
+
+    const auto getSlurred = [&] (Staff staff, int voice, double beat)
+    {
+        for (const auto& slur : slurs)
+        {
+            const auto start = slur.measure * beatsPerMeasure + slur.beat, end = start + slur.length;
+
+            // Within half a 64th, as a tuplet's notes needn't start on one
+            constexpr auto tolerance = 0.5 / Score::slotsPerBeat;
+
+            if (slur.staff == staff && slur.voice == voice && beat > start - tolerance && beat < end + tolerance)
+                return beat > end - tolerance ? Slurred::last : Slurred::legato;
+        }
+
+        return Slurred::no;
+    };
+
     for (auto measure = firstMeasure; measure <= lastMeasure; ++measure)
     {
         const auto start = (double) (measure - firstMeasure) * measureSeconds;
@@ -697,9 +730,21 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
 
                     // A staccato note is let go part of the way through. Tied to the next, it's
                     // held on into that instead, and it's the last of the tied notes that says
-                    // whether they're let go early.
+                    // whether they're let go early. Under a slur, a note's held on into the next,
+                    // and the slur's last is let go a little early, unless it's staccato.
                     if (event.staccato)
+                    {
                         soundings[index].end = onset + staccatoProportion * (end - onset);
+                    }
+                    else if (const auto slurred = getSlurred ((Staff) (lane % 2), (int) (lane / 2), measure * beatsPerMeasure + event.onset);
+                             slurred == Slurred::legato)
+                    {
+                        soundings[index].end = end + juce::jmin (legatoOverlap, (end - onset) / 2.0);
+                    }
+                    else if (slurred == Slurred::last)
+                    {
+                        soundings[index].end = end - juce::jmin (slurEndMaxGap, slurEndGapProportion * (end - onset));
+                    }
                 }
             }
         }
