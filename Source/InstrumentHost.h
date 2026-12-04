@@ -255,9 +255,20 @@ private:
         std::vector<std::vector<NoteEvent>> events;     // for each part
         std::vector<Beat> beats;
         int64_t length = 0;             // in samples
-        double secondsPerBeat = 0.5;
+        TempoMap tempo;                 // when each beat comes, from the start of the score
         double firstBeat = 0.0;         // where it starts, in beats from the start of the score
         std::vector<Section> sections;  // in order, the first starting at the first beat
+
+        /** How far into it a beat comes, in samples, and the beat that far in. */
+        int64_t getSample (double beat, double rate) const
+        {
+            return (int64_t) std::llround ((tempo.getSeconds (beat) - tempo.getSeconds (firstBeat)) * rate);
+        }
+
+        double getBeat (int64_t sample, double rate) const
+        {
+            return tempo.getBeat (tempo.getSeconds (firstBeat) + (double) sample / rate);
+        }
     };
 
     static Passage createPassage (const Score&, int firstMeasure, int lastMeasure, double sampleRate);

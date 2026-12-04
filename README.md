@@ -181,7 +181,7 @@ These are the settings of the page you're on; each page has its own (see [Pages]
 
 ### Notation groups
 
-A dropdown in the top left corner of the score, with **Notes**, **Rests**, **Dynamics**, **Flow** and **Pedal**, chooses which notation buttons show after it, one group at a time, so the row stays short: **Notes** shows the note lengths, staccato, the tie and tuplets; **Rests** the rest lengths (see [Rests](#rests)); **Dynamics** the dynamics, crescendo and decrescendo, and the slur; **Flow** the start and end repeats and the first and second endings; and **Pedal** the sustain pedal. Showing another group lets go of a dynamic, hairpin, repeat sign or pedal chosen from the one it hides, and clicks add notes again, of the length chosen, or tuplets; showing a group doesn't choose anything in it, except **Rests**, which makes clicks add rests, and **Notes**, which makes them add notes again. The group shown last shows when the app opens.
+A dropdown in the top left corner of the score, with **Notes**, **Rests**, **Dynamics**, **Flow** and **Pedal**, chooses which notation buttons show after it, one group at a time, so the row stays short: **Notes** shows the note lengths, staccato, the tie and tuplets; **Rests** the rest lengths (see [Rests](#rests)); **Dynamics** the dynamics, crescendo and decrescendo, and the slur; **Flow** the start and end repeats, the first and second endings, and *rit.* and *a tempo*; and **Pedal** the sustain pedal. Showing another group lets go of a dynamic, hairpin, repeat sign or pedal chosen from the one it hides, and clicks add notes again, of the length chosen, or tuplets; showing a group doesn't choose anything in it, except **Rests**, which makes clicks add rests, and **Notes**, which makes them add notes again. The group shown last shows when the app opens.
 
 ### Notes
 
@@ -249,7 +249,7 @@ While it plays, the staves' highlighted beat and the ruler's marker show where i
 
 ### First and second endings
 
-The last button shown with **Flow**, two brackets numbered 1 and 2, adds first and second endings. With it chosen, click the measure the first ending starts at:
+The button shown with **Flow** after the repeat signs, two brackets numbered 1 and 2, adds first and second endings. With it chosen, click the measure the first ending starts at:
 
 - Before an end repeat, the first ending runs from the measure clicked to the end repeat.
 - With no end repeat after it, the first ending runs to the end of the score, and an end repeat is added there.
@@ -260,9 +260,15 @@ The first time through, the music plays the first ending and goes back at its en
 
 Clicking a measure in either ending, with the endings chosen, takes out both brackets, leaving their measures, their music and the end repeat as they are, and the eraser does the same anywhere along a bracket. Endings can't overlap. They're saved with the score, copied by **Clone**, and undone in one go, measures and all.
 
+### Rit. and a tempo
+
+The last two buttons shown with **Flow**, a little apart from the repeat signs and endings, are ***rit.*** (ritardando, slowing down) and ***a tempo*** (back to the tempo). With one chosen, click above or on the staves, at a beat, or where a note starts between beats, to mark it there; its words, in italics, go over the treble staff, starting at that beat, and faint ones show where they'll go before you click. A measure can have one *rit.* and one *a tempo*; clicking another beat of a measure that has one moves it there. Clicking one takes it out, and it's red under the pointer to show it will; the eraser takes them out too. Like repeat signs, they're the whole score's, marked over every instrument's staves at once. They go above the endings' brackets, and the chord names and buttons move up to make room for them.
+
+From a *rit.*, the music slows down steadily, losing a fifth of its tempo over each measure, smoothly rather than a step at a time: at 120, a measure after the *rit.* it's down to 96, and two measures after, to about 77. It goes on slowing, though never below 20, until an *a tempo*, where it goes straight back to the tempo set; or a repeat sign, where it goes back to the tempo as the music goes past it, or back for the repeat; or the end of the page. An *a tempo* with no *rit.* before it, as scores sometimes have after a slowing that isn't marked, changes nothing. All the instruments, the metronome and the pedal slow down together, and so does recording as it plays, so notes played while it slows go where they belong. A *rit.* or *a tempo* on a beat that a shorter time signature leaves out is kept, but doesn't count until the measures are long enough again. They're saved with the score, copied by **Clone** and **Copy Page**, taken out with their measures, and undone like any other change.
+
 ### Eraser
 
-The eraser button, floating over the top right of the staves, always in view and apart from the note lengths, dynamics, hairpins and pedal, turns the eraser on, and the pointer becomes an eraser. Hold the mouse button down and move over the staves, and whatever the eraser passes over is taken out: notes, by their noteheads; a chord's notes, which come out of the chord, as clicking them does; ties, letting go of the notes they join; rests that were added, not the ones filling gaps; dynamics; hairpins and slurs, anywhere along them; pedal marks; repeat signs; and endings' brackets. It catches everything along the way, however quickly it's moved. A click without moving takes out what's under the pointer. Before you press, whatever the eraser is over is shown in red. It works on either instrument's staves, and never adds anything.
+The eraser button, floating over the top right of the staves, always in view and apart from the note lengths, dynamics, hairpins and pedal, turns the eraser on, and the pointer becomes an eraser. Hold the mouse button down and move over the staves, and whatever the eraser passes over is taken out: notes, by their noteheads; a chord's notes, which come out of the chord, as clicking them does; ties, letting go of the notes they join; rests that were added, not the ones filling gaps; dynamics; hairpins and slurs, anywhere along them; pedal marks; repeat signs; endings' brackets; and *rit.* and *a tempo*. It catches everything along the way, however quickly it's moved. A click without moving takes out what's under the pointer. Before you press, whatever the eraser is over is shown in red. It works on either instrument's staves, and never adds anything.
 
 Everything one stroke takes out is undone in one go. Clicking the eraser button again, or choosing a note length, dynamic or hairpin, goes back to adding those. Chord names and numerals aren't erased; take a chord out with Remove Chord in its window, or by erasing its notes. Turning the eraser on turns Edit off.
 
@@ -415,7 +421,7 @@ The **MIDI** menu lists the MIDI inputs, ticked when they're on. Choose one to t
 | --- | --- |
 | `Source/Main.cpp` | The application and its window, and asking to save before quitting |
 | `Source/MainComponent.*` | The File, Edit and MIDI menus, the toolbar, the sidebar, the instruments' scrolling staves, with their volume dials and delete buttons, the score page, one instrument's lines at a time, adding and deleting instruments, the piano, and the audio output |
-| `Source/Score.*` | The music: the key, time signature and speed, and each instrument's notes, by eighth note, dynamics, crescendos and decrescendos, chords and alternate staff (a part, in the code), the repeat signs and endings, and the order the measures are played in, and saving it as JSON |
+| `Source/Score.*` | The music: the key, time signature and speed, and each instrument's notes, by eighth note, dynamics, crescendos and decrescendos, chords and alternate staff (a part, in the code), the repeat signs and endings, *rit.* and *a tempo*, the order the measures are played in and when each beat comes, and saving it as JSON |
 | `Source/ScaleTool.*` | The settings Generate Notes from Key shows, for adding notes from the key's scale |
 | `Source/Piece.*` | The score's pages, each a score of its own with its own name, with the instruments and tempo they share, and the page being edited |
 | `Source/PageTabs.*` | The pages' tabs, with the + for adding a page, dragging a tab to move its page, and each tab's menu, for renaming, copying or deleting its page, with the box for typing its name |
@@ -423,7 +429,7 @@ The **MIDI** menu lists the MIDI inputs, ticked when they're on. Choose one to t
 | `Source/ScoreHistory.*` | Remembers every page before each change, or each eraser stroke, for Undo and Redo |
 | `Source/Music.*` | Music theory: keys, spelling, building, recognising and naming chords, and dynamics, hairpins, slurs and their velocities |
 | `Source/MeasureContent.*` | Works out the notes, rests and their lengths that each measure has on each staff |
-| `Source/StaffView.*` | Draws an instrument's grand staff, the whole score or one line of the score page, with each measure's chord button, lined up with the other instruments', with its repeat signs and endings, and turns clicks and drags into notes, dynamics, hairpins, slurs, repeat signs and endings, erases them, or moves notes and changes their lengths |
+| `Source/StaffView.*` | Draws an instrument's grand staff, the whole score or one line of the score page, with each measure's chord button, lined up with the other instruments', with its repeat signs and endings, and turns clicks and drags into notes, dynamics, hairpins, slurs, repeat signs, endings and tempo marks, erases them, or moves notes and changes their lengths |
 | `Source/MusicGlyphs.*` | Music symbols from the Bravura font |
 | `Source/ScorePanel.*` | The key, major or minor, time signature, alternate staff, Copy Chords, Save Progression, Apply Saved Progression, Generate Notes from Key, Save Rhythm and Apply Saved Rhythm |
 | `Source/Progressions.*` | Saved chord progressions: a part's chords' notes, written again in another key and style, and kept in the app's settings |
@@ -432,7 +438,7 @@ The **MIDI** menu lists the MIDI inputs, ticked when they're on. Choose one to t
 | `Source/RhythmPanels.*` | The boxes Save Rhythm and Apply Saved Rhythm show |
 | `Source/SavedLibrary.h` | The saved progressions and rhythms, kept in the app's settings, by name |
 | `Source/ChordEditor.*` | The chord window, with the settings for a measure's chord, or one of its halves' |
-| `Source/DynamicPicker.*` | The ppp to fff, crescendo and decrescendo, pedal, repeat sign and endings buttons for choosing what clicks and drags mark |
+| `Source/DynamicPicker.*` | The ppp to fff, crescendo and decrescendo, slur, pedal, repeat sign, endings, rit. and a tempo buttons for choosing what clicks and drags mark |
 | `Source/EraserButton.*` | The eraser button, and the eraser the pointer becomes |
 | `Source/NoteLengthPicker.*` | The whole, dotted half, half, dotted quarter, quarter, dotted eighth, eighth, 16th, 32nd and 64th note buttons for choosing the length of the notes clicks add, the staccato and tie buttons after them, the tuplet button after that, the notes and dot drawn on them, which a note's menu shows too, the box of tuplet numbers and note lengths, and the rest buttons for choosing the length of the rests clicks add |
 | `Source/PianoKeyboard.*` | The on-screen piano |

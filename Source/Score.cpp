@@ -509,7 +509,7 @@ bool Score::addEndings (int firstMeasure)
     for (auto m = first; m <= last; ++m)
         repeats[(size_t) m].ending = 1;
 
-    repeats.insert (repeats.begin() + last + 1, (size_t) length, RepeatSigns { false, false, 2 });
+    repeats.insert (repeats.begin() + last + 1, (size_t) length, RepeatSigns { .ending = 2 });
 
     pruneTies();
     sendSynchronousChangeMessage();
@@ -603,12 +603,196 @@ void Score::writePerformance (Score& performance) const
         performance.parts.push_back (std::move (played));
     }
 
+    // The tempo marks go along with their measures, and the tempo goes back to the score's where
+    // the music went past a repeat sign, or jumped back or on.
     performance.repeats.assign (order.size(), {});
+
+    for (size_t i = 0; i < order.size(); ++i)
+    {
+        const auto& signs = repeats[(size_t) order[i]];
+        auto& played = performance.repeats[i];
+        played.ritardando = signs.ritardando;
+        played.aTempo = signs.aTempo;
+        played.tempoResets = i > 0 && (signs.start || repeats[(size_t) order[i - 1]].end || order[i] != order[i - 1] + 1);
+    }
+
     performance.nextPartId = nextPartId;
     performance.keyIndex = keyIndex;
     performance.minor = minor;
     performance.beatsPerMeasure = beatsPerMeasure;
     performance.beatsPerMinute = beatsPerMinute;
+}
+
+//==============================================================================
+std::optional<double> Score::getTempoMark (int measure, music::Tempo kind) const
+{
+    if (! juce::isPositiveAndBelow (measure, (int) repeats.size()))
+        return {};
+
+    // One on a beat a shorter time signature leaves out is kept, but doesn't count.
+    const auto slot = kind == music::Tempo::ritardando ? repeats[(size_t) measure].ritardando : repeats[(size_t) measure].aTempo;
+
+    if (slot < 0 || slot >= getSlotsPerMeasure())
+        return {};
+
+    return toBeats (slot);
+}
+
+void Score::setTempoMark (int measure, music::Tempo kind, std::optional<double> beat)
+{
+    if (! juce::isPositiveAndBelow (measure, (int) repeats.size()))
+        return;
+
+    auto& slot = kind == music::Tempo::ritardando ? repeats[(size_t) measure].ritardando : repeats[(size_t) measure].aTempo;
+    const auto newSlot = beat.has_value() ? juce::jlimit (0, getSlotsPerMeasure() - 1, toSlot (*beat)) : -1;
+
+    if (slot == newSlot)
+        return;
+
+    slot = newSlot;
+    sendSynchronousChangeMessage();
+}
+
+bool Score::hasTempoMarks() const
+{
+    for (int measure = 0; measure < (int) repeats.size(); ++measure)
+        if (getTempoMark (measure, music::Tempo::ritardando).has_value() || getTempoMark (measure, music::Tempo::aTempo).has_value())
+            return true;
+
+    return false;
+}
+
+TempoMap Score::getTempoMap() const
+{
+    TempoMap map (beatsPerMinute);
+    auto slowing = false;
+
+    for (int measure = 0; measure < getNumMeasures(); ++measure)
+    {
+        const auto start = (double) (measure * beatsPerMeasure);
+        const auto& signs = repeats[(size_t) measure];
+
+        // Back to the score's tempo past a repeat sign
+        if (slowing && (signs.tempoResets || signs.start || (measure > 0 && repeats[(size_t) measure - 1].end)))
+        {
+            map.steadyFrom (start, beatsPerMinute);
+            slowing = false;
+        }
+
+        // An a tempo first, where there's a rit. on the same beat, so the rit. starts from there.
+        const auto aTempo = getTempoMark (measure, music::Tempo::aTempo);
+        const auto ritardando = getTempoMark (measure, music::Tempo::ritardando);
+        const auto aTempoFirst = aTempo.has_value() && (! ritardando.has_value() || *aTempo <= *ritardando);
+
+        for (auto pass = 0; pass < 2; ++pass)
+        {
+            if ((pass == 0) == aTempoFirst)
+            {
+                if (aTempo.has_value() && slowing)
+                {
+                    map.steadyFrom (start + *aTempo, beatsPerMinute);
+                    slowing = false;
+                }
+            }
+            else if (ritardando.has_value() && ! slowing)
+            {
+                map.slowFrom (start + *ritardando, beatsPerMeasure);
+                slowing = true;
+            }
+        }
+    }
+
+    return map;
+}
+
+//==============================================================================
+TempoMap::TempoMap (double beatsPerMinute)
+{
+    segments.push_back ({ 0.0, 0.0, beatsPerMinute });
+}
+
+const TempoMap::Segment& TempoMap::getSegmentAt (double beat) const
+{
+    // The last starting at or before it, or the first
+    const auto after = std::upper_bound (segments.begin(), segments.end(), beat, [] (double b, const Segment& s) { return b < s.beat; });
+    return after == segments.begin() ? segments.front() : *std::prev (after);
+}
+
+double TempoMap::getSecondsInto (const Segment& segment, double beats)
+{
+    // Slowing down, the tempo's beatsPerMinute * e^(-slowing * beats), so each beat takes longer.
+    if (segment.slowing <= 0.0 || beats <= 0.0)
+        return beats * 60.0 / segment.beatsPerMinute;
+
+    return 60.0 / segment.beatsPerMinute * std::expm1 (segment.slowing * beats) / segment.slowing;
+}
+
+double TempoMap::getSeconds (double beat) const
+{
+    const auto& segment = getSegmentAt (beat);
+    return segment.seconds + getSecondsInto (segment, beat - segment.beat);
+}
+
+double TempoMap::getBeat (double seconds) const
+{
+    const auto after = std::upper_bound (segments.begin(), segments.end(), seconds, [] (double s, const Segment& seg) { return s < seg.seconds; });
+    const auto& segment = after == segments.begin() ? segments.front() : *std::prev (after);
+    const auto into = seconds - segment.seconds;
+
+    if (segment.slowing <= 0.0 || into <= 0.0)
+        return segment.beat + into * segment.beatsPerMinute / 60.0;
+
+    return segment.beat + std::log1p (into * segment.beatsPerMinute / 60.0 * segment.slowing) / segment.slowing;
+}
+
+double TempoMap::getBeatsPerMinute (double beat) const
+{
+    const auto& segment = getSegmentAt (beat);
+    return segment.slowing <= 0.0 ? segment.beatsPerMinute
+                                  : segment.beatsPerMinute * std::exp (-segment.slowing * juce::jmax (0.0, beat - segment.beat));
+}
+
+void TempoMap::steadyFrom (double beat, double beatsPerMinute)
+{
+    const auto seconds = getSeconds (beat);
+    segments.erase (std::upper_bound (segments.begin(), segments.end(), beat, [] (double b, const Segment& s) { return b <= s.beat; }), segments.end());
+    segments.push_back ({ beat, seconds, beatsPerMinute });
+}
+
+void TempoMap::slowFrom (double beat, double beatsPerMeasure)
+{
+    const auto seconds = getSeconds (beat);
+    const auto from = getBeatsPerMinute (beat);
+    segments.erase (std::upper_bound (segments.begin(), segments.end(), beat, [] (double b, const Segment& s) { return b <= s.beat; }), segments.end());
+
+    if (from <= slowestBeatsPerMinute)
+    {
+        segments.push_back ({ beat, seconds, from });
+        return;
+    }
+
+    // Slowing by a proportion each measure, until it's as slow as it goes, and steady from there
+    const auto slowing = -std::log (1.0 - slowingPerMeasure) / beatsPerMeasure;
+    segments.push_back ({ beat, seconds, from, slowing });
+
+    const auto slowest = beat + std::log (from / slowestBeatsPerMinute) / slowing;
+    segments.push_back ({ slowest, getSeconds (slowest), slowestBeatsPerMinute });
+}
+
+void TempoMap::append (const TempoMap& other, double beat, double seconds)
+{
+    // Replacing whatever came after the beat
+    segments.erase (std::upper_bound (segments.begin(), segments.end(), beat, [] (double b, const Segment& s) { return b <= s.beat; }), segments.end());
+
+    for (auto segment : other.segments)
+    {
+        segment.beat += beat;
+        segment.seconds += seconds;
+        segments.push_back (segment);
+    }
+
+    if (segments.empty())
+        segments.push_back ({ 0.0, 0.0, 120.0 });
 }
 
 //==============================================================================
@@ -2937,7 +3121,8 @@ namespace
     // 30: chords lasting a quarter of a 4/4 measure, four to a measure
     // 31: a second voice on each staff
     // 32: slurs
-    constexpr int formatVersion = 32;
+    // 33: rit. and a tempo
+    constexpr int formatVersion = 33;
 
     juce::var notesToJSON (const std::vector<music::KeyboardNote>& notes)
     {
@@ -3230,6 +3415,19 @@ juce::var Score::toJSON (bool withPartIds) const
                 endings.add (juce::Array<juce::var> { (int) measure, repeats[measure].ending });
 
         root->setProperty ("endings", endings);
+    }
+
+    // The rit. and a tempo marks, as [measure, 64th of the measure], if there are any
+    for (const auto [key, kind] : { std::pair { "ritardandos", music::Tempo::ritardando }, { "aTempos", music::Tempo::aTempo } })
+    {
+        juce::Array<juce::var> marks;
+
+        for (size_t measure = 0; measure < repeats.size(); ++measure)
+            if (const auto slot = kind == music::Tempo::ritardando ? repeats[measure].ritardando : repeats[measure].aTempo; slot >= 0)
+                marks.add (juce::Array<juce::var> { (int) measure, slot });
+
+        if (! marks.isEmpty())
+            root->setProperty (key, marks);
     }
 
     // A measure's chord, or one of its halves'
@@ -3867,6 +4065,14 @@ juce::Result Score::loadJSON (const juce::var& json)
         for (const auto& item : *list)
             if (const auto measure = readInt (item[0], 0, getNumMeasures() - 1, -1); measure >= 0)
                 repeats[(size_t) measure].ending = readInt (item[1], 0, 2, 0);
+
+    // Rit. and a tempo marks, from version 33
+    for (const auto [key, kind] : { std::pair { "ritardandos", music::Tempo::ritardando }, { "aTempos", music::Tempo::aTempo } })
+        if (const auto* list = json.getProperty (key, {}).getArray())
+            for (const auto& item : *list)
+                if (const auto measure = readInt (item[0], 0, getNumMeasures() - 1, -1); measure >= 0)
+                    (kind == music::Tempo::ritardando ? repeats[(size_t) measure].ritardando : repeats[(size_t) measure].aTempo)
+                        = readInt (item[1], 0, maxSlotsPerMeasure - 1, -1);
 
     // A saved random order is kept if it still fits its chord, and made again if not.
     for (auto& part : parts)

@@ -40,6 +40,11 @@ namespace
                        ? juce::String ("Start repeat: click a measure to start a passage that plays twice, in every instrument, or click one to remove it.")
                        : juce::String ("End repeat: click a measure to end a passage that plays twice, in every instrument, or click one to remove it.");
 
+        if (const auto* tempo = std::get_if<music::Tempo> (&marking))
+            return *tempo == music::Tempo::ritardando
+                       ? juce::String ("rit. (ritardando): slowing down steadily, by a fifth each measure, until an a tempo or a repeat sign. Click above a beat to mark it, or click one to remove it.")
+                       : juce::String ("a tempo: back to the tempo set, after a rit. Click above a beat to mark it, or click one to remove it.");
+
         if (std::holds_alternative<music::Slur> (marking))
             return "Slur: its notes are played legato, and the last a little detached. Drag from one note to another on a staff to mark one, or click one to remove it.";
 
@@ -65,7 +70,9 @@ DynamicPicker::DynamicPicker()
                          : i == numDynamics + 3 ? music::Marking (music::Pedal::sustain)
                          : i == numDynamics + 4 ? music::Marking (music::Repeat::start)
                          : i == numDynamics + 5 ? music::Marking (music::Repeat::end)
-                                                : music::Marking (music::Repeat::endings);
+                         : i == numDynamics + 6 ? music::Marking (music::Repeat::endings)
+                         : i == numDynamics + 7 ? music::Marking (music::Tempo::ritardando)
+                                                : music::Marking (music::Tempo::aTempo);
         auto& button = buttons[i];
         button = std::make_unique<MarkingButton> (glyphs, shown);
         button->setTooltip (describe (shown));
@@ -93,7 +100,7 @@ void DynamicPicker::setChoice (std::optional<music::Marking> newChoice)
 
 DynamicPicker::Group DynamicPicker::getGroup (const music::Marking& marking)
 {
-    return std::holds_alternative<music::Repeat> (marking) ? Group::flow
+    return std::holds_alternative<music::Repeat> (marking) || std::holds_alternative<music::Tempo> (marking) ? Group::flow
          : std::holds_alternative<music::Pedal> (marking)  ? Group::pedal
                                                            : Group::dynamics;
 }
@@ -111,13 +118,14 @@ void DynamicPicker::showGroup (Group group)
 
 juce::Rectangle<int> DynamicPicker::getIdealBounds() const
 {
-    // The dynamics have the hairpins a little apart after them, and the slur a little apart after those.
+    // The dynamics have the hairpins a little apart after them, and the slur a little apart after
+    // those, and the repeat signs have the tempo marks a little apart after them.
     auto count = 0;
 
     for (const auto& button : buttons)
         count += getGroup (button->marking) == shownGroup ? 1 : 0;
 
-    return { count * buttonWidth + juce::jmax (0, count - 1) * gap + (shownGroup == Group::dynamics ? 2 * groupGap : 0), buttonHeight };
+    return { count * buttonWidth + juce::jmax (0, count - 1) * gap + (shownGroup == Group::dynamics ? 2 * groupGap : shownGroup == Group::flow ? groupGap : 0), buttonHeight };
 }
 
 void DynamicPicker::resized()
@@ -130,7 +138,8 @@ void DynamicPicker::resized()
             continue;
 
         if ((std::holds_alternative<music::Hairpin> (button->marking) && std::get<music::Hairpin> (button->marking) == music::Hairpin::crescendo)
-            || std::holds_alternative<music::Slur> (button->marking))
+            || std::holds_alternative<music::Slur> (button->marking)
+            || (std::holds_alternative<music::Tempo> (button->marking) && std::get<music::Tempo> (button->marking) == music::Tempo::ritardando))
             x += groupGap;
 
         button->setBounds (x, 0, buttonWidth, buttonHeight);
@@ -201,6 +210,14 @@ void DynamicPicker::MarkingButton::paintButton (juce::Graphics& g, bool highligh
         for (auto dy : { -0.17f, 0.17f })
             g.fillEllipse (juce::Rectangle<float> (3.0f, 3.0f).withCentre ({ dotX + direction * 0.5f, area.getCentreY() + dy * area.getHeight() }));
 
+        return;
+    }
+
+    // A tempo mark: its words, in italics
+    if (const auto* tempo = std::get_if<music::Tempo> (&marking))
+    {
+        g.setFont (juce::FontOptions (*tempo == music::Tempo::ritardando ? 13.0f : 10.5f, juce::Font::bold | juce::Font::italic));
+        g.drawText (music::getTempoText (*tempo), getLocalBounds().reduced (1, 0), juce::Justification::centred, false);
         return;
     }
 

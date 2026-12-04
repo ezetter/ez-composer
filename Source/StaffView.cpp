@@ -33,6 +33,8 @@ namespace
     // Vertical layout
     constexpr float staffHeight = 4.0f;
     constexpr float staffGap = 7.0f;            // from the treble staff's bottom line to the bass staff's top line
+    constexpr float tempoRowHeight = 1.7f;      // the room the rit. and a tempo marks take, over the endings
+    constexpr float tempoFontHeight = 15.0f;
     constexpr float noteRoom = 6.0f;            // above and below the system, for clicking in notes on ledger lines
 
     // Above the staves: the chord names, just clear of the notes, with the chord buttons over them.
@@ -424,6 +426,12 @@ juce::Range<int> StaffView::getStavesRange() const
 }
 
 float StaffView::getSymbolOffset() const
+{
+    // Over the tempo marks, if there are any
+    return getTempoOffset() + (score.hasTempoMarks() ? tempoRowHeight : 0.0f);
+}
+
+float StaffView::getTempoOffset() const
 {
     // Over the endings' brackets, if there are any
     if (score.hasEndings())
@@ -1629,6 +1637,15 @@ std::optional<music::Dynamic> StaffView::getChosenDynamic() const
     return {};
 }
 
+std::optional<music::Tempo> StaffView::getChosenTempo() const
+{
+    if (marking.has_value())
+        if (const auto* tempo = std::get_if<music::Tempo> (&*marking))
+            return *tempo;
+
+    return {};
+}
+
 std::optional<music::Repeat> StaffView::getChosenRepeat() const
 {
     if (marking.has_value())
@@ -2498,6 +2515,7 @@ void StaffView::paint (juce::Graphics& g)
     }
 
     drawEndings (g);
+    drawTempoMarks (g);
 
     // A repeat sign, faintly, where a click would mark it
     if (const auto type = getChosenRepeat(); type.has_value() && *type != music::Repeat::endings && hoverRepeat.has_value() && ! hoverHintHidden
@@ -2549,6 +2567,105 @@ void StaffView::drawEndingBracket (juce::Graphics& g, int firstMeasure, int last
     g.setFont (juce::FontOptions (12.5f, juce::Font::bold));
     g.drawText (juce::String (ending) + ".", juce::Rectangle<float> (span.getStart() + 0.45f * staffSpace, y + 0.15f * staffSpace, 3.0f * staffSpace, hook),
                 juce::Justification::centredLeft, false);
+}
+
+juce::Rectangle<float> StaffView::getTempoMarkBounds (int measure, double beat, music::Tempo tempo) const
+{
+    // Starting just before the beat, its baseline on the tempo marks' line
+    const auto font = juce::Font (juce::FontOptions (tempoFontHeight, juce::Font::bold | juce::Font::italic));
+    const auto width = juce::GlyphArrangement::getStringWidth (font, music::getTempoText (tempo));
+    const auto baseline = getStaffTop (Staff::treble) - getTempoOffset() * staffSpace;
+    return { getOnsetX (measure, beat) - 0.5f * staffSpace, baseline - font.getAscent(), width, font.getAscent() + font.getDescent() };
+}
+
+void StaffView::drawTempoMarks (juce::Graphics& g) const
+{
+    const auto chosen = getChosenTempo();
+    g.setFont (juce::FontOptions (tempoFontHeight, juce::Font::bold | juce::Font::italic));
+
+    const auto draw = [&] (int measure, double beat, music::Tempo tempo)
+    {
+        const auto bounds = getTempoMarkBounds (measure, beat, tempo);
+        g.drawText (music::getTempoText (tempo), bounds.withWidth (bounds.getWidth() + staffSpace), juce::Justification::centredLeft, false);
+    };
+
+    const auto shown = getShownMeasures();
+
+    for (auto measure = shown.getStart(); measure < shown.getEnd() && measure < score.getNumMeasures(); ++measure)
+    {
+        for (auto tempo : { music::Tempo::ritardando, music::Tempo::aTempo })
+        {
+            if (const auto beat = score.getTempoMark (measure, tempo))
+            {
+                // Under the eraser, or where a click would take it out, it's red.
+                const auto underEraser = erasing && hoverErasable.tempo == std::pair { measure, tempo };
+                const auto hovered = chosen == tempo && ! hoverHintHidden && hoverMarkPoint == std::pair { measure, *beat };
+                g.setColour (underEraser || hovered ? removalColour : inkColour);
+                draw (measure, *beat, tempo);
+            }
+        }
+    }
+
+    // Faintly, where a click would mark it
+    if (chosen.has_value() && hoverMarkPoint.has_value() && ! hoverHintHidden)
+    {
+        const auto [measure, beat] = *hoverMarkPoint;
+
+        if (measure < score.getNumMeasures() && beat < score.getBeatsPerMeasure() && score.getTempoMark (measure, *chosen) != beat)
+        {
+            g.setColour (hoverColour);
+            draw (measure, beat, *chosen);
+        }
+    }
+
+    g.setColour (inkColour);
+}
+
+std::optional<std::pair<int, music::Tempo>> StaffView::findTempoMarkAt (juce::Point<float> point, std::optional<music::Tempo> only) const
+{
+    const auto shown = getShownMeasures();
+
+    for (auto measure = shown.getStart(); measure < shown.getEnd() && measure < score.getNumMeasures(); ++measure)
+        for (auto tempo : { music::Tempo::ritardando, music::Tempo::aTempo })
+            if (const auto beat = score.getTempoMark (measure, tempo); beat.has_value() && (! only.has_value() || *only == tempo))
+                if (getTempoMarkBounds (measure, *beat, tempo).expanded (0.3f * staffSpace).contains (point))
+                    return std::pair { measure, tempo };
+
+    return {};
+}
+
+std::optional<std::pair<int, double>> StaffView::getTempoPointAt (juce::Point<float> point) const
+{
+    const auto chosen = getChosenTempo();
+
+    if (! chosen.has_value())
+        return {};
+
+    // Over one marked, the click takes it out.
+    if (const auto marked = findTempoMarkAt (point, chosen))
+        return std::pair { marked->first, *score.getTempoMark (marked->first, marked->second) };
+
+    // Anywhere from over the tempo marks' line down to under the staves
+    const auto measure = findMeasure (point.x);
+    const auto top = getStaffTop (Staff::treble) - (getTempoOffset() + 1.5f) * staffSpace;
+
+    if (measure < 0 || point.y < top || ! (point.y < getStaffTop (Staff::treble) || isInClickRange (point)))
+        return {};
+
+    const auto slot = getSlotAt (measure, point.x, Score::slotsPerBeat, [&] (double beat) { return hasNoteStartingAt (measure, beat); });
+    return std::pair { measure, (double) slot / Score::slotsPerBeat };
+}
+
+void StaffView::clickTempo (std::pair<int, double> point)
+{
+    const auto [measure, beat] = point;
+
+    if (const auto chosen = getChosenTempo())
+        score.setTempoMark (measure, *chosen, score.getTempoMark (measure, *chosen) == beat ? std::nullopt : std::optional (beat));
+
+    // Show what the click did, rather than what another click would do.
+    hoverHintHidden = true;
+    repaint();
 }
 
 void StaffView::drawEndings (juce::Graphics& g) const
@@ -4544,6 +4661,19 @@ void StaffView::mouseMove (const juce::MouseEvent& e)
         return;
     }
 
+    // With a tempo mark chosen, it shows faintly where a click would mark it, or the one a click would take out is red.
+    if (getChosenTempo().has_value())
+    {
+        if (const auto point = getTempoPointAt (e.position); point != hoverMarkPoint)
+        {
+            hoverMarkPoint = point;
+            hoverHintHidden = false;
+            repaint();
+        }
+
+        return;
+    }
+
     // With the pedal chosen, a pedal mark shows where a click would put it.
     if (isPedalChosen())
     {
@@ -4797,10 +4927,16 @@ void StaffView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // With a dynamic chosen, a click marks it, when the mouse is let go.
+    // With a dynamic chosen, a click marks it, when the mouse is let go, and the same with a tempo mark.
     if (getChosenDynamic().has_value())
     {
         pressedDynamic = getDynamicPointAt (e.position);
+        return;
+    }
+
+    if (getChosenTempo().has_value())
+    {
+        pressedDynamic = getTempoPointAt (e.position);
         return;
     }
 
@@ -5293,6 +5429,12 @@ void StaffView::mouseUp (const juce::MouseEvent& e)
     if (pressedPoint.has_value() && getChosenDynamic().has_value() && ! e.mouseWasDraggedSinceMouseDown())
     {
         clickDynamic (*pressedPoint);
+        return;
+    }
+
+    if (pressedPoint.has_value() && getChosenTempo().has_value() && ! e.mouseWasDraggedSinceMouseDown())
+    {
+        clickTempo (*pressedPoint);
         return;
     }
 
@@ -5837,6 +5979,9 @@ StaffView::Erasable StaffView::findErasableAt (juce::Point<float> point) const
                     && getRepeatSignSpan (m, type).expanded (0.3f * staffSpace).contains (point.x))
                     found.repeat = std::pair { m, type };
 
+    // A rit. or a tempo, anywhere over its words
+    found.tempo = findTempoMarkAt (point);
+
     // An ending's bracket, anywhere along its line or hooks
     if (const auto lineY = getStaffTop (Staff::treble) - getEndingOffset() * staffSpace;
         point.y >= lineY - 0.6f * staffSpace && point.y <= lineY + 1.3f * staffSpace)
@@ -5885,6 +6030,9 @@ void StaffView::eraseAt (juce::Point<float> point)
 
     if (found.ending.has_value())
         score.removeEndings (*found.ending);
+
+    if (found.tempo.has_value())
+        score.setTempoMark (found.tempo->first, found.tempo->second, std::nullopt);
 
     if (found.repeat.has_value())
     {

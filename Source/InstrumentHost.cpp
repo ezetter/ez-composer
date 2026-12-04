@@ -439,8 +439,7 @@ void InstrumentHost::startPassage (Passage newPassage, bool loop, double startBe
 
         // From the start, or part way through: the notes that were sounding stop, and the pedal
         // goes where the score has it there.
-        position = juce::jlimit ((int64_t) 0, passage.length,
-                                 (int64_t) std::llround ((startBeat - passage.firstBeat) * passage.secondsPerBeat * sampleRate));
+        position = juce::jlimit ((int64_t) 0, passage.length, passage.getSample (startBeat, sampleRate));
         nextPosition = position;
         catchUp (false);
     }
@@ -469,11 +468,8 @@ void InstrumentHost::replacePassage (Passage newPassage, std::optional<double> b
             return;
 
         // The beat asked for, or the same beat, at the new tempo
-        if (beat.has_value())
-            position = juce::jlimit ((int64_t) 0, newPassage.length,
-                                     (int64_t) std::llround ((*beat - newPassage.firstBeat) * newPassage.secondsPerBeat * sampleRate));
-        else if (passage.secondsPerBeat > 0.0)
-            position = (int64_t) std::llround ((double) position * newPassage.secondsPerBeat / passage.secondsPerBeat);
+        position = juce::jlimit ((int64_t) 0, newPassage.length,
+                                 newPassage.getSample (beat.has_value() ? *beat : passage.getBeat (position, sampleRate), sampleRate));
 
         nextPosition = position;
         std::swap (passage, newPassage);
@@ -490,8 +486,7 @@ void InstrumentHost::jumpTo (double beat)
     if (! playing)
         return;
 
-    position = juce::jlimit ((int64_t) 0, passage.length,
-                             (int64_t) std::llround ((beat - passage.firstBeat) * passage.secondsPerBeat * sampleRate));
+    position = juce::jlimit ((int64_t) 0, passage.length, passage.getSample (beat, sampleRate));
     nextPosition = position;
     catchUp (false);
 }
@@ -543,7 +538,6 @@ InstrumentHost::Passage InstrumentHost::createPassage (const std::vector<const S
 {
     // Each page's passage, one after another, at the first page's tempo, which they all share
     Passage result;
-    result.secondsPerBeat = pages.front()->getSecondsPerMeasure() / pages.front()->getBeatsPerMeasure();
     result.events.resize ((size_t) pages.front()->getNumParts());
     auto beat = 0.0;
 
@@ -559,6 +553,8 @@ InstrumentHost::Passage InstrumentHost::createPassage (const std::vector<const S
         for (const auto& pageBeat : pagePassage.beats)
             result.beats.push_back ({ pageBeat.sample + offset, pageBeat.downbeat });
 
+        // Each page at its own tempo, which starts again where it starts
+        result.tempo.append (pagePassage.tempo, beat, (double) offset / sampleRate);
         result.sections.push_back ({ beat, page->getBeatsPerMeasure() });
         result.length += pagePassage.length;
         beat += page->getNumMeasures() * page->getBeatsPerMeasure();
@@ -575,15 +571,15 @@ InstrumentHost::Passage InstrumentHost::createPassage (const Score& score, int f
         result.events.push_back (createNoteEvents (score, part, firstMeasure, lastMeasure, sampleRate));
 
     const auto beatsPerMeasure = score.getBeatsPerMeasure();
-    result.length = (int64_t) std::llround ((double) (lastMeasure - firstMeasure + 1) * score.getSecondsPerMeasure() * sampleRate);
-    result.secondsPerBeat = score.getSecondsPerMeasure() / beatsPerMeasure;
+    result.tempo = score.getTempoMap();
     result.firstBeat = (double) (firstMeasure * beatsPerMeasure);
+    result.length = result.getSample ((double) ((lastMeasure + 1) * beatsPerMeasure), sampleRate);
     result.sections.push_back ({ result.firstBeat, beatsPerMeasure });
 
     // The metronome's beats, the first of each measure its downbeat
     for (int beat = 0;; ++beat)
     {
-        const auto sample = (int64_t) std::llround ((double) beat * result.secondsPerBeat * sampleRate);
+        const auto sample = result.getSample (result.firstBeat + beat, sampleRate);
 
         if (sample >= result.length)
             break;
@@ -625,8 +621,11 @@ std::optional<double> InstrumentHost::getPlaybackPosition() const noexcept
 std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const Score& score, int part, int firstMeasure, int lastMeasure,
                                                                          double sampleRate)
 {
-    const auto measureSeconds = score.getSecondsPerMeasure();
-    const auto beatSeconds = measureSeconds / score.getBeatsPerMeasure();
+    // When each beat comes, from the start of the first measure, at the tempo, slowing after a rit.
+    const auto tempo = score.getTempoMap();
+    const auto firstBeat = (double) (firstMeasure * score.getBeatsPerMeasure());
+    const auto firstSeconds = tempo.getSeconds (firstBeat);
+    const auto secondsAt = [&] (double beat) { return tempo.getSeconds (beat) - firstSeconds; };
     std::vector<Sounding> soundings;
 
     // Notes tied to the next note of the same pitch, by staff and voice and pitch, waiting for that note
@@ -659,7 +658,7 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
 
     for (auto measure = firstMeasure; measure <= lastMeasure; ++measure)
     {
-        const auto start = (double) (measure - firstMeasure) * measureSeconds;
+        const auto start = measure * beatsPerMeasure;
         const auto content = getMeasureContent (score, part, measure);
 
         // Each staff's first voice, then the second, where it has one
@@ -680,8 +679,8 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
                 // four for a whole note, whatever wrote it. A chord written as a whole note lasts
                 // the measure because that's how long a whole note is in 4/4. Only a staccato note
                 // is let go sooner.
-                const auto onset = start + event.onset * beatSeconds;
-                const auto end = onset + event.getPlayedBeats() * beatSeconds;
+                const auto onset = secondsAt (start + event.onset);
+                const auto end = secondsAt (start + event.onset + event.getPlayedBeats());
 
                 // As loud as the dynamics and hairpins before it make it, wherever playing started
                 const auto velocity = score.getVelocity (part, measure, event.onset);
@@ -752,12 +751,10 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
 
     // While the sustain pedal is down, a note that's still sounding as it goes down, or that ends
     // before it comes up, is held until it comes up.
-    const auto firstBeat = (double) (firstMeasure * score.getBeatsPerMeasure());
-
     for (const auto& pedal : score.getPedals (part))
     {
-        const auto down = (pedal.start - firstBeat) * beatSeconds;
-        const auto up = (pedal.end - firstBeat) * beatSeconds;
+        const auto down = secondsAt (pedal.start);
+        const auto up = secondsAt (pedal.end);
 
         for (auto& sounding : soundings)
             if (sounding.end > down + 1.0e-9 && sounding.end < up - 1.0e-9)
@@ -799,15 +796,15 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
     // Lifted and put straight down again, it goes down a moment after it comes up, so the
     // instrument hears it lift.
     constexpr double relift = 0.05;
-    const auto passageSeconds = (double) (lastMeasure - firstMeasure + 1) * measureSeconds;
+    const auto passageSeconds = secondsAt ((lastMeasure + 1) * beatsPerMeasure);
     const auto pedals = score.getPedals (part);
 
     for (size_t i = 0; i < pedals.size(); ++i)
     {
         const auto& pedal = pedals[i];
         const auto liftedJustBefore = i > 0 && pedals[i - 1].lifted && juce::exactlyEqual (pedals[i - 1].end, pedal.start);
-        const auto down = (pedal.start - firstBeat) * beatSeconds + (liftedJustBefore ? relift : 0.0);
-        const auto up = (pedal.end - firstBeat) * beatSeconds;
+        const auto down = secondsAt (pedal.start) + (liftedJustBefore ? relift : 0.0);
+        const auto up = secondsAt (pedal.end);
 
         if (up <= 0.0 || down >= passageSeconds || down >= up)
             continue;
@@ -1103,7 +1100,6 @@ void InstrumentHost::handleIncomingMidiMessage (juce::MidiInput*, const juce::Mi
 juce::Optional<juce::AudioPlayHead::PositionInfo> InstrumentHost::getPosition() const
 {
     const auto beats = getBeatsPlayed();
-    const auto secondsPerBeat = passage.secondsPerBeat;
 
     // The time signature of the page it's on, with its bars counted from where the page starts
     Section section { passage.firstBeat, 4 };
@@ -1116,12 +1112,12 @@ juce::Optional<juce::AudioPlayHead::PositionInfo> InstrumentHost::getPosition() 
 
     PositionInfo info;
     info.setIsPlaying (playing);
-    info.setBpm (60.0 / secondsPerBeat);
+    info.setBpm (passage.tempo.getBeatsPerMinute (beats));
     info.setTimeSignature (TimeSignature { section.beatsPerMeasure, 4 });
     info.setPpqPosition (beats);
     info.setPpqPositionOfLastBarStart (section.beat + std::floor ((beats - section.beat) / beatsPerBar) * beatsPerBar);
-    info.setTimeInSeconds (beats * secondsPerBeat);
-    info.setTimeInSamples ((int64_t) std::llround (beats * secondsPerBeat * sampleRate));
+    info.setTimeInSeconds (passage.tempo.getSeconds (beats));
+    info.setTimeInSamples ((int64_t) std::llround (passage.tempo.getSeconds (beats) * sampleRate));
     return info;
 }
 
@@ -1130,7 +1126,7 @@ double InstrumentHost::getBeatsPlayed (int64_t samplesIntoBlock) const noexcept
     // Past the end of a loop is back at the beginning.
     const auto played = position + samplesIntoBlock;
     const auto samples = looping && passage.length > 0 && played >= passage.length ? played - passage.length : played;
-    return passage.firstBeat + (double) samples / (sampleRate * passage.secondsPerBeat);
+    return passage.getBeat (samples, sampleRate);
 }
 
 void InstrumentHost::recordKeys (const juce::MidiBuffer& midi)

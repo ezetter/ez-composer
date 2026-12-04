@@ -603,7 +603,7 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse)
     notationGroupBox.addItem ("Dynamics", (int) NotationGroup::dynamics + 1);
     notationGroupBox.addItem ("Flow", (int) NotationGroup::flow + 1);
     notationGroupBox.addItem ("Pedal", (int) NotationGroup::pedal + 1);
-    notationGroupBox.setTooltip ("Which notation controls show: note lengths, staccato and tuplets; rests; dynamics, hairpins and slurs; repeats and endings; or the pedal");
+    notationGroupBox.setTooltip ("Which notation controls show: note lengths, staccato and tuplets; rests; dynamics, hairpins and slurs; repeats, endings, rit. and a tempo; or the pedal");
     notationGroupBox.setWantsKeyboardFocus (false);
     notationGroupBox.setLookAndFeel (&tileComboBoxLookAndFeel);
     notationGroupBox.setColour (juce::ComboBox::textColourId, juce::Colour (0xff1b1b1b));

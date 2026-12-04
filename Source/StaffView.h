@@ -347,13 +347,14 @@ public:
         std::optional<std::pair<int, music::Repeat>> repeat;    // the measure of a repeat sign there, and which it is
         std::optional<int> ending;                              // a measure of an ending whose bracket's there
         std::optional<RestSpot> rest;                           // a rest written in, there
+        std::optional<std::pair<int, music::Tempo>> tempo;      // the measure of a rit. or a tempo there, and which it is
 
         bool isEmpty() const { return ! note.has_value() && ! tie.has_value() && ! dynamic.has_value() && ! hairpin.has_value() && ! slur.has_value() && ! pedal.has_value()
-                                      && ! repeat.has_value() && ! ending.has_value() && ! rest.has_value(); }
+                                      && ! repeat.has_value() && ! ending.has_value() && ! rest.has_value() && ! tempo.has_value(); }
         bool operator== (const Erasable& other) const
         {
             return note == other.note && tie == other.tie && dynamic == other.dynamic && hairpin == other.hairpin && slur == other.slur && pedal == other.pedal
-                && repeat == other.repeat && ending == other.ending && rest == other.rest;
+                && repeat == other.repeat && ending == other.ending && rest == other.rest && tempo == other.tempo;
         }
     };
 
@@ -860,6 +861,35 @@ private:
 
     /** Where the endings' brackets' lines are, in staff spaces above the treble staff. */
     float getEndingOffset() const;
+
+    std::optional<music::Tempo> getChosenTempo() const;
+
+    /** Where the rit. and a tempo marks' baseline is, in staff spaces above the treble staff:
+        over the endings, and under the chord names, which move up to make room for them.
+    */
+    float getTempoOffset() const;
+
+    /** The rit. and a tempo marks, over the treble staff, starting at their beats, and the one
+        a click would mark, faintly.
+    */
+    void drawTempoMarks (juce::Graphics&) const;
+
+    /** Where a tempo mark's words are, or would be, at a beat of a measure. */
+    juce::Rectangle<float> getTempoMarkBounds (int measure, double beat, music::Tempo) const;
+
+    /** The tempo mark whose words are at a point, if there is one, of one kind or either. */
+    std::optional<std::pair<int, music::Tempo>> findTempoMarkAt (juce::Point<float>, std::optional<music::Tempo> = {}) const;
+
+    /** Where a click with a tempo mark chosen would mark it, as a measure and beat: at the beat,
+        or 64th where a note starts, nearest the click, over the staves or on them, or where the
+        one marked is, over its words, so the click takes it out.
+    */
+    std::optional<std::pair<int, double>> getTempoPointAt (juce::Point<float>) const;
+
+    /** What a click does with a tempo mark chosen: marks it, moving the measure's one there, or
+        takes it out if it's there already.
+    */
+    void clickTempo (std::pair<int, double> point);
 
     /** Where an ending's bracket is drawn across the view. */
     juce::Range<float> getEndingBracketSpan (int firstMeasure, int lastMeasure) const;

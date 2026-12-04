@@ -207,6 +207,54 @@ struct PedalSpan
     }
 };
 
+/** How the beats of a score are spread out in time as it plays: at its tempo, but slowing down
+    after a rit. until an a tempo, or a repeat sign, puts it back. Beats and seconds are counted
+    from the start of the score.
+*/
+class TempoMap
+{
+public:
+    /** A steady tempo, in quarter notes per minute. */
+    explicit TempoMap (double beatsPerMinute = 120.0);
+
+    /** How long after the start a beat comes. */
+    double getSeconds (double beat) const;
+
+    /** The beat reached a number of seconds after the start. */
+    double getBeat (double seconds) const;
+
+    /** The tempo at a beat, in quarter notes per minute. */
+    double getBeatsPerMinute (double beat) const;
+
+    /** From a beat on, it carries on at a steady tempo, or slows down, by a proportion of the
+        tempo each measure, of a number of beats, as a rit. does, until it reaches the slowest
+        tempo there can be. What came after the beat is replaced.
+    */
+    void steadyFrom (double beat, double beatsPerMinute);
+    void slowFrom (double beat, double beatsPerMeasure);
+
+    /** Puts another map's beats on the end of this one's, from a beat and number of seconds. */
+    void append (const TempoMap&, double beat, double seconds);
+
+    /** How much a rit. slows the tempo each measure, and the slowest it goes. */
+    static constexpr double slowingPerMeasure = 0.2, slowestBeatsPerMinute = 20.0;
+
+private:
+    /** A stretch from a beat to the next one's: at a steady tempo, or with the tempo falling by a
+        proportion of itself every so many beats, its log falling by a rate each beat.
+    */
+    struct Segment
+    {
+        double beat, seconds, beatsPerMinute;
+        double slowing = 0.0;       // the log of how much faster the tempo was a beat before, or 0 when steady
+    };
+
+    const Segment& getSegmentAt (double beat) const;
+    static double getSecondsInto (const Segment&, double beats);
+
+    std::vector<Segment> segments;
+};
+
 /** A rhythm saved to use again, in this score or another, to write notes in, or chords: when the
     notes written on each staff of some measures start, how long each is, whether it's staccato,
     and whether it's tied to the next, whatever their pitches. The rests are the gaps between
@@ -874,9 +922,31 @@ public:
     std::vector<int> getPerformanceOrder() const;
 
     /** Makes another score this one as it's played: its measures in the order they're played,
-        with what's repeated written out again, and no repeat signs.
+        with what's repeated written out again, and no repeat signs, but its tempo going back to
+        the score's where it went past one, as it does at them.
     */
     void writePerformance (Score&) const;
+
+    //==============================================================================
+    /** Where in a measure a rit. or an a tempo is marked, in beats, if it is. A measure can have
+        one of each. They're the score's, over every part alike, as the parts keep together.
+    */
+    std::optional<double> getTempoMark (int measure, music::Tempo) const;
+
+    /** Marks a rit. or an a tempo at a beat of a measure, moving it there if the measure has one,
+        or takes it out.
+    */
+    void setTempoMark (int measure, music::Tempo, std::optional<double> beat);
+
+    /** Whether there are any rit. or a tempo marks. */
+    bool hasTempoMarks() const;
+
+    /** How the score's beats are spread out in time as it plays. From a rit., it slows down
+        steadily, by TempoMap::slowingPerMeasure each measure, until an a tempo, a repeat sign or
+        the end puts it back to the score's tempo. An a tempo without a rit. before it changes
+        nothing.
+    */
+    TempoMap getTempoMap() const;
 
     //==============================================================================
     /** The measure's chord, or null if it doesn't have one. A measure whose chords last half or
@@ -1217,11 +1287,14 @@ private:
         }
     };
 
-    /** The repeat signs at a measure's start and end, and the ending it's in. */
+    /** The repeat signs at a measure's start and end, the ending it's in, and its tempo marks. */
     struct RepeatSigns
     {
         bool start = false, end = false;
-        int ending = 0;     // 1 for a first ending, 2 for a second
+        int ending = 0;             // 1 for a first ending, 2 for a second
+        int ritardando = -1;        // the 64th of the measure a rit. is marked at, or -1
+        int aTempo = -1;            // and an a tempo
+        bool tempoResets = false;   // in a performance, whether the tempo goes back to the score's as the measure starts, as it went past a repeat sign
     };
 
     struct Part

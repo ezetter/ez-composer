@@ -291,8 +291,16 @@ namespace music
     /** A slur: a curve over or under notes on one staff, played legato, the last a little detached. */
     enum class Slur { slur };
 
-    /** Something marked on the score to say how it's played: a dynamic, a hairpin, a slur, the
-        pedal, or a repeat sign.
+    /** A change of tempo written over the music: rit. (ritardando), slowing down steadily from
+        where it's marked, and a tempo, back to the tempo the score's set to.
     */
-    using Marking = std::variant<Dynamic, Hairpin, Pedal, Repeat, Slur>;
+    enum class Tempo { ritardando, aTempo };
+
+    /** What a tempo mark says, as written over the staves: "rit." or "a tempo". */
+    inline const char* getTempoText (Tempo tempo) { return tempo == Tempo::ritardando ? "rit." : "a tempo"; }
+
+    /** Something marked on the score to say how it's played: a dynamic, a hairpin, a slur, the
+        pedal, a repeat sign, or a tempo mark.
+    */
+    using Marking = std::variant<Dynamic, Hairpin, Pedal, Repeat, Slur, Tempo>;
 }
