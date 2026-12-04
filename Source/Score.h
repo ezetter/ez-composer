@@ -237,7 +237,7 @@ public:
     void append (const TempoMap&, double beat, double seconds);
 
     /** How much a rit. slows the tempo each measure, and the slowest it goes. */
-    static constexpr double slowingPerMeasure = 0.2, slowestBeatsPerMinute = 20.0;
+    static constexpr double slowingPerMeasure = 0.25, slowestBeatsPerMinute = 20.0;
 
 private:
     /** A stretch from a beat to the next one's: at a steady tempo, or with the tempo falling by a

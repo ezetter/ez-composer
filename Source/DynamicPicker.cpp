@@ -42,8 +42,8 @@ namespace
 
         if (const auto* tempo = std::get_if<music::Tempo> (&marking))
             return *tempo == music::Tempo::ritardando
-                       ? juce::String ("rit. (ritardando): slowing down steadily, by a fifth each measure, until an a tempo or a repeat sign. Click above a beat to mark it, or click one to remove it.")
-                       : juce::String ("a tempo: back to the tempo set, after a rit. Click above a beat to mark it, or click one to remove it.");
+                       ? juce::String ("rit. (ritardando): slowing down steadily, by a quarter each measure, until an a tempo or a repeat sign. Click a beat on the staves to mark it, or click one to remove it.")
+                       : juce::String ("a tempo: back to the tempo set, after a rit. Click a beat on the staves to mark it, or click one to remove it.");
 
         if (std::holds_alternative<music::Slur> (marking))
             return "Slur: its notes are played legato, and the last a little detached. Drag from one note to another on a staff to mark one, or click one to remove it.";
