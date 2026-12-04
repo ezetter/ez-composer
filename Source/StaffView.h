@@ -864,13 +864,8 @@ private:
 
     std::optional<music::Tempo> getChosenTempo() const;
 
-    /** Where the rit. and a tempo marks' baseline is, in staff spaces above the treble staff:
-        over the endings, and under the chord names, which move up to make room for them.
-    */
-    float getTempoOffset() const;
-
-    /** The rit. and a tempo marks, over the treble staff, starting at their beats, and the one
-        a click would mark, faintly.
+    /** The rit. and a tempo marks, between the staves as the dynamics are, starting at their
+        beats, and the one a click would mark, faintly.
     */
     void drawTempoMarks (juce::Graphics&) const;
 

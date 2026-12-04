@@ -33,7 +33,6 @@ namespace
     // Vertical layout
     constexpr float staffHeight = 4.0f;
     constexpr float staffGap = 7.0f;            // from the treble staff's bottom line to the bass staff's top line
-    constexpr float tempoRowHeight = 1.7f;      // the room the rit. and a tempo marks take, over the endings
     constexpr float tempoFontHeight = 15.0f;
     constexpr float noteRoom = 6.0f;            // above and below the system, for clicking in notes on ledger lines
 
@@ -426,12 +425,6 @@ juce::Range<int> StaffView::getStavesRange() const
 }
 
 float StaffView::getSymbolOffset() const
-{
-    // Over the tempo marks, if there are any
-    return getTempoOffset() + (score.hasTempoMarks() ? tempoRowHeight : 0.0f);
-}
-
-float StaffView::getTempoOffset() const
 {
     // Over the endings' brackets, if there are any
     if (score.hasEndings())
@@ -2571,11 +2564,17 @@ void StaffView::drawEndingBracket (juce::Graphics& g, int firstMeasure, int last
 
 juce::Rectangle<float> StaffView::getTempoMarkBounds (int measure, double beat, music::Tempo tempo) const
 {
-    // Starting just before the beat, its baseline on the tempo marks' line
+    // Between the staves, as the dynamics are, its middle on the halfway line, starting just
+    // before the beat, or just after a dynamic marked there
     const auto font = juce::Font (juce::FontOptions (tempoFontHeight, juce::Font::bold | juce::Font::italic));
     const auto width = juce::GlyphArrangement::getStringWidth (font, music::getTempoText (tempo));
-    const auto baseline = getStaffTop (Staff::treble) - getTempoOffset() * staffSpace;
-    return { getOnsetX (measure, beat) - 0.5f * staffSpace, baseline - font.getAscent(), width, font.getAscent() + font.getDescent() };
+    const auto height = font.getAscent() + font.getDescent();
+    auto left = getOnsetX (measure, beat) - 0.5f * staffSpace;
+
+    if (const auto dynamic = score.getDynamic (part, measure, beat))
+        left = getOnsetX (measure, beat) + glyphs.getPath (Smufl::dynamics[(size_t) *dynamic]).getBounds().getWidth() / 2.0f + 0.4f * staffSpace;
+
+    return { left, getMarkingCentreY() - height / 2.0f, width, height };
 }
 
 void StaffView::drawTempoMarks (juce::Graphics& g) const
@@ -2645,11 +2644,10 @@ std::optional<std::pair<int, double>> StaffView::getTempoPointAt (juce::Point<fl
     if (const auto marked = findTempoMarkAt (point, chosen))
         return std::pair { marked->first, *score.getTempoMark (marked->first, marked->second) };
 
-    // Anywhere from over the tempo marks' line down to under the staves
+    // On or around the staves, as for a dynamic
     const auto measure = findMeasure (point.x);
-    const auto top = getStaffTop (Staff::treble) - (getTempoOffset() + 1.5f) * staffSpace;
 
-    if (measure < 0 || point.y < top || ! (point.y < getStaffTop (Staff::treble) || isInClickRange (point)))
+    if (measure < 0 || ! isInClickRange (point))
         return {};
 
     const auto slot = getSlotAt (measure, point.x, Score::slotsPerBeat, [&] (double beat) { return hasNoteStartingAt (measure, beat); });
