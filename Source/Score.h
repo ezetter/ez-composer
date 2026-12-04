@@ -866,9 +866,11 @@ public:
     void setPedals (int part, const std::vector<PedalSpan>&);
 
     /** How hard a part's notes are played at a point, as MIDI velocity. A dynamic sets it, until
-        the next one, and a hairpin moves it each beat it lasts, from wherever it was towards
-        the loudest or softest; after the hairpin it stays where the hairpin left it. Before any
-        dynamic it's music::unmarkedVelocity.
+        the next one. A hairpin moves it steadily from wherever it was to the next dynamic after
+        it, getting there at the hairpin's end, or the dynamic, if that comes first. With no
+        dynamic to aim for, one that's the wrong way, or another hairpin before it, it moves each
+        beat towards the loudest or softest instead. After the hairpin it stays where the hairpin
+        left it. Before any dynamic it's music::unmarkedVelocity.
     */
     int getVelocity (int part, int measure, double beat) const;
 

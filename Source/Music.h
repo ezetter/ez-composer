@@ -270,7 +270,7 @@ namespace music
     /** How it's called: "Crescendo" or "Decrescendo". */
     juce::String getHairpinName (Hairpin);
 
-    /** How far a hairpin moves the velocity each beat: a crescendo this fraction of the way from
+    /** How far a hairpin with no dynamic after it to aim for moves the velocity each beat: a crescendo this fraction of the way from
         where it is to the loudest, a decrescendo this fraction of the way to the softest. So a
         crescendo from pp grows faster than one from ff.
     */

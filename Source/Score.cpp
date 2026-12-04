@@ -1883,21 +1883,66 @@ int Score::getVelocity (int part, int measure, double beat) const
     const auto slotsPerMeasure = getSlotsPerMeasure();
     const auto point = measure * slotsPerMeasure + juce::jmin (toSlot (beat), slotsPerMeasure);
     auto velocity = (double) music::unmarkedVelocity;
-    auto at = 0;
-    std::optional<std::pair<music::Hairpin, int>> hairpin;      // the one under way, and where it ends
+
+    /** The hairpin under way: where it ends, and where it's going from, and to, if it has a dynamic to aim for */
+    struct Under
+    {
+        music::Hairpin type;
+        int end, from;
+        double fromVelocity;
+        std::optional<double> target;
+        int reachAt = 0;
+    };
+
+    std::optional<Under> hairpin;
+
+    // From a point in a hairpin, it aims for the next dynamic marked, reaching it at the
+    // dynamic, or the hairpin's end, if that comes first. Not if another hairpin starts after
+    // this one before it, or it's the wrong way, louder for a decrescendo or softer for a
+    // crescendo; then it goes on towards the loudest or softest.
+    const auto aim = [&] (Under& under)
+    {
+        under.target.reset();
+
+        for (auto position = under.from + 1; position < getNumMeasures() * slotsPerMeasure; ++position)
+        {
+            const auto& marks = getMeasure (part, position / slotsPerMeasure);
+            const auto slot = (size_t) (position % slotsPerMeasure);
+
+            if (const auto& dynamic = marks.dynamics[slot])
+            {
+                const auto target = (double) music::getDynamicVelocity (*dynamic);
+
+                if (under.type == music::Hairpin::crescendo ? target > under.fromVelocity : target < under.fromVelocity)
+                {
+                    under.target = target;
+                    under.reachAt = juce::jmin (position, under.end);
+                }
+
+                return;
+            }
+
+            if (position >= under.end && marks.hairpins[slot].has_value())
+                return;
+        }
+    };
 
     const auto moveOn = [&] (int to)
     {
-        if (hairpin.has_value())
-        {
-            if (const auto until = juce::jmin (to, hairpin->second); until > at)
-                velocity = music::applyHairpin (hairpin->first, velocity, toBeats (until - at));
+        if (! hairpin.has_value())
+            return;
 
-            if (to >= hairpin->second)
-                hairpin.reset();
+        if (const auto until = juce::jmin (to, hairpin->end); until > hairpin->from)
+        {
+            if (hairpin->target.has_value())
+                velocity = hairpin->fromVelocity + (*hairpin->target - hairpin->fromVelocity)
+                                                       * (double) (juce::jmin (until, hairpin->reachAt) - hairpin->from) / (double) (hairpin->reachAt - hairpin->from);
+            else
+                velocity = music::applyHairpin (hairpin->type, hairpin->fromVelocity, toBeats (until - hairpin->from));
         }
 
-        at = to;
+        if (to >= hairpin->end)
+            hairpin.reset();
     };
 
     for (int m = 0; m <= measure && m < getNumMeasures(); ++m)
@@ -1906,14 +1951,28 @@ int Score::getVelocity (int part, int measure, double beat) const
         {
             const auto position = m * slotsPerMeasure + slot;
             const auto& marks = getMeasure (part, m);
+            const auto& dynamic = marks.dynamics[(size_t) slot];
+            const auto& start = marks.hairpins[(size_t) slot];
+
+            if (! dynamic.has_value() && ! start.has_value())
+                continue;
+
             moveOn (position);
 
-            // A dynamic sets the velocity, and a hairpin moves it on from there.
-            if (const auto& dynamic = marks.dynamics[(size_t) slot])
+            // A dynamic sets the velocity, and a hairpin moves it on from there. A dynamic in the
+            // middle of a hairpin starts it again from there, aiming for the next.
+            if (dynamic.has_value())
                 velocity = music::getDynamicVelocity (*dynamic);
 
-            if (const auto& start = marks.hairpins[(size_t) slot])
-                hairpin = std::pair { start->type, position + start->length };
+            if (start.has_value())
+                hairpin = Under { start->type, position + start->length, position, velocity };
+
+            if (hairpin.has_value())
+            {
+                hairpin->from = position;
+                hairpin->fromVelocity = velocity;
+                aim (*hairpin);
+            }
         }
     }
 
