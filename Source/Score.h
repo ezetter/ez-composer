@@ -543,7 +543,8 @@ public:
 
     /** Makes the key major or minor, keeping its tonic: C major becomes C minor, with three flats.
         A tonic without a key in the other mode, such as G♭ minor, takes the one that sounds the
-        same, F♯ minor.
+        same, F♯ minor. The chords keep their notes, their numerals written again for the new key:
+        C major in D major is ♭VII, and in D minor, VII.
     */
     void setMinor (bool);
 
@@ -1353,10 +1354,11 @@ private:
     */
     void untieOrphanedChord (int part, int measure);
 
-    /** After the key changes: chords follow their numerals, and notes set on the piano keep
+    /** After the key changes: chords follow their numerals, or with the key they were in, keep
+        their notes, their numerals written again for the new key; and notes set on the piano keep
         their pitches, described again in the new key.
     */
-    void followKeyChange();
+    void followKeyChange (std::optional<music::Key> keepNotesFrom = {});
 
     /** Lets go of ties whose notes aren't there any more, or don't follow one another now,
         after tidying the voices.
