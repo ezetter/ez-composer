@@ -209,56 +209,6 @@ void Score::setKeyIndex (int newKeyIndex)
     followKeyChange();
 }
 
-namespace
-{
-    std::vector<int> getChordMidiNotes (music::Key key, const music::ChordSpec& spec, Staff staff)
-    {
-        std::vector<int> notes;
-
-        for (const auto& tone : music::createChord (key, spec, staff).tones)
-            notes.push_back (tone.midi);
-
-        std::sort (notes.begin(), notes.end());
-        return notes;
-    }
-
-    /** A chord's spec in another key, with the same notes as in its own key: its numeral on the
-        new key's degree with no sharp or flat if it can be, or else, in a minor key, on a raised
-        3rd, 6th or 7th, or else a lowered degree. Nothing if no
-        numeral gives the same notes.
-    */
-    std::optional<music::ChordSpec> respellChord (music::Key from, music::Key to, const music::ChordSpec& spec, Staff staff)
-    {
-        const auto notes = getChordMidiNotes (from, spec, staff);
-        enum class Shift { none, sharp, flat };
-
-        // Raised first only on a minor key's 3rd, 6th or 7th, which a major key has higher, then
-        // anywhere, if nothing else fits
-        for (auto [shift, raisedOnly] : { std::pair { Shift::none, false }, { Shift::sharp, true }, { Shift::flat, false }, { Shift::sharp, false } })
-        {
-            for (auto degree = 0; degree < 7; ++degree)
-            {
-                if (raisedOnly && ! (to.minor && (degree == 2 || degree >= 5)))
-                    continue;
-
-                for (auto octave : { spec.octave, -1, 0, 1 })
-                {
-                    auto candidate = spec;
-                    candidate.degree = degree;
-                    candidate.flat = shift == Shift::flat;
-                    candidate.sharp = shift == Shift::sharp;
-                    candidate.octave = octave;
-
-                    if (getChordMidiNotes (to, candidate, staff) == notes)
-                        return candidate;
-                }
-            }
-        }
-
-        return {};
-    }
-}
-
 void Score::followKeyChange (std::optional<music::Key> keepNotesFrom)
 {
     // Notes set on the piano keep their pitches, so describe them again in the new key.
@@ -283,7 +233,7 @@ void Score::followKeyChange (std::optional<music::Key> keepNotesFrom)
                 {
                     // With the same tonic, it keeps its notes, and any moved by hand.
                     if (keepNotesFrom.has_value() && ! (*chord)->spec.isEmpty())
-                        if (const auto respelled = respellChord (*keepNotesFrom, getKey(), (*chord)->spec, (*chord)->style.staff))
+                        if (const auto respelled = music::respellChord (*keepNotesFrom, getKey(), (*chord)->spec, (*chord)->style.staff))
                         {
                             (*chord)->spec = *respelled;
                             continue;

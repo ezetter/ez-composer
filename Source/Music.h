@@ -181,6 +181,17 @@ namespace music
     */
     Chord createChord (Key, const ChordSpec&, Staff = Staff::treble);
 
+    /** The key with the same tonic, major or minor, or if there isn't one, as for G♭ minor, the
+        one that sounds the same, F♯ minor.
+    */
+    Key getParallelKey (Key, bool minor);
+
+    /** A chord's spec in another key, with the same notes as in its own key: its numeral on the
+        new key's degree with no sharp or flat if it can be, or else, in a minor key, on a raised
+        3rd, 6th or 7th, or else a lowered degree. Nothing if no numeral gives the same notes.
+    */
+    std::optional<ChordSpec> respellChord (Key from, Key to, const ChordSpec&, Staff);
+
     //==============================================================================
     /** A note set on the piano, with how it's spelled. */
     struct KeyboardNote

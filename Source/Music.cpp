@@ -919,6 +919,67 @@ juce::String getHairpinName (Hairpin hairpin)
     return hairpin == Hairpin::crescendo ? "Crescendo" : "Decrescendo";
 }
 
+Key getParallelKey (Key key, bool minor)
+{
+    if (key.minor == minor)
+        return key;
+
+    // The key with the same tonic, or else one that sounds the same, as G♭ minor has none
+    const auto tonicIn = [minor] (Spelling signature) { return minor ? getRelativeMinor (signature) : signature; };
+
+    for (const auto& signature : getMajorKeys())
+        if (tonicIn (signature) == key.tonic)
+            return { tonicIn (signature), minor };
+
+    for (const auto& signature : getMajorKeys())
+        if (tonicIn (signature).getPitchClass() == key.tonic.getPitchClass())
+            return { tonicIn (signature), minor };
+
+    return { key.tonic, minor };
+}
+
+static std::vector<int> getChordMidiNotes (Key key, const ChordSpec& spec, Staff staff)
+{
+    std::vector<int> notes;
+
+    for (const auto& tone : createChord (key, spec, staff).tones)
+        notes.push_back (tone.midi);
+
+    std::sort (notes.begin(), notes.end());
+    return notes;
+}
+
+std::optional<ChordSpec> respellChord (Key from, Key to, const ChordSpec& spec, Staff staff)
+{
+    const auto notes = getChordMidiNotes (from, spec, staff);
+    enum class Shift { none, sharp, flat };
+
+    // Raised first only on a minor key's 3rd, 6th or 7th, which a major key has higher, then
+    // anywhere, if nothing else fits
+    for (auto [shift, raisedOnly] : { std::pair { Shift::none, false }, { Shift::sharp, true }, { Shift::flat, false }, { Shift::sharp, false } })
+    {
+        for (auto degree = 0; degree < 7; ++degree)
+        {
+            if (raisedOnly && ! (to.minor && (degree == 2 || degree >= 5)))
+                continue;
+
+            for (auto octave : { spec.octave, -1, 0, 1 })
+            {
+                auto candidate = spec;
+                candidate.degree = degree;
+                candidate.flat = shift == Shift::flat;
+                candidate.sharp = shift == Shift::sharp;
+                candidate.octave = octave;
+
+                if (getChordMidiNotes (to, candidate, staff) == notes)
+                    return candidate;
+            }
+        }
+    }
+
+    return {};
+}
+
 double applyHairpin (Hairpin hairpin, double startVelocity, double beats)
 {
     // The gap to the loudest or softest shrinks by the same fraction each beat.

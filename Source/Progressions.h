@@ -48,7 +48,9 @@ struct SavedProgression
     */
     juce::String getNumerals() const;
 
-    /** The chords, in a key, written in a style. A spec's chord keeps its numeral; notes set on
+    /** The chords, in a key, written in a style. A spec's chord keeps its numeral, in a key of
+        the mode it was saved in; into the other mode, it keeps its notes as they'd be with the new
+        key's tonic in that mode, named again for the new key. Notes set on
         the piano move with the key's tonic, and go to the staff, as far into its range.
         A block or rolled chord that was in two measures lasts Two measures. One that shared its
         measure, lasting half, a third or a quarter of it, lasts as long again, unless the style

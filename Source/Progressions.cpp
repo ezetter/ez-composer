@@ -75,7 +75,13 @@ std::vector<MeasureChord> SavedProgression::createChords (music::Key newKey, con
         }
         else
         {
+            // Into the other mode, it keeps its notes as they'd be with the new key's tonic in its
+            // own mode, so a major key's ♭VII, C in D major, is VII in D minor, rather than C♭.
             measureChord.spec = chord.spec;
+
+            if (key.minor != newKey.minor)
+                if (const auto respelled = music::respellChord (music::getParallelKey (newKey, key.minor), newKey, chord.spec, style.staff))
+                    measureChord.spec = *respelled;
         }
 
         // A block or rolled chord left to its type that was in two measures lasts Two measures,
