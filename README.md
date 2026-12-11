@@ -370,7 +370,7 @@ Each chord keeps its own clef, chord type, chord length, note length and rhythm.
 
 Under the settings, the window lists the chord's name and position, its notes from low to high, and whether they're in the key.
 
-**On the piano:** while the chord window is open, clicking a key adds its note to the window's chord, or takes it out. The chord's notes are marked on the keys. The notes are named as a note, an interval, or a chord (including sus2, sus4, ø7, °7 and m(maj7)), and spelled to suit it, e.g. A♭ rather than G♯ in B°7. When the window can describe the notes, it fills in to match. Notes set on the piano keep their pitches if you change the key.
+**On the piano:** while the chord window is open, clicking a key adds its note to the window's chord, or takes it out. The chord's notes are marked on the keys. The notes are named as a note, an interval, or a chord (including sus2, sus4, ø7, °7 and m(maj7)), and spelled to suit it, e.g. A♭ rather than G♯ in B°7. When the window can describe the notes, it fills in to match. A chord whose root isn't in the key's scale is named on a raised 3rd, 6th or 7th in a minor key, as ♯iii for F♯ minor in D minor, or ♯vii° for C♯ diminished, and otherwise on a lowered degree, as ♭VII for C major in D major. Notes set on the piano keep their pitches if you change the key.
 
 ### What the staff shows
 

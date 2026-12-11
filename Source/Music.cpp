@@ -687,8 +687,9 @@ NotesDescription describeNotes (Key key, Staff staff, std::vector<int> midiNotes
             return note == scale.end() ? -1 : (int) std::distance (scale.begin(), note);
         };
 
-        // Outside the scale, a minor key's root on its raised 6th or 7th, as its melodic and
-        // harmonic minor scales have them, is raised; any other is a lowered degree.
+        // Outside the scale, a minor key's root on its raised 3rd, 6th or 7th, as the major key
+        // with the same tonic has them, and its melodic and harmonic minor scales the 6th and
+        // 7th, is raised; any other is a lowered degree.
         auto& spec = description.spec;
         spec = *found.shape->spec;
         spec.degree = findDegree (0);
@@ -697,7 +698,7 @@ NotesDescription describeNotes (Key key, Staff staff, std::vector<int> midiNotes
         {
             const auto raised = findDegree (-1);
 
-            if (key.minor && (raised == 5 || raised == 6))
+            if (key.minor && (raised == 2 || raised == 5 || raised == 6))
             {
                 spec.degree = raised;
                 spec.sharp = true;
