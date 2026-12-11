@@ -161,16 +161,37 @@ public:
     /** Where a click to paste at a point would paste: the measure and beat. */
     std::optional<std::pair<int, double>> getPastePointAt (juce::Point<float>) const;
 
-    /** Turns selecting measures on or off. While it's on, dragging along the staves selects the
-        whole measures it goes over, and a click selects the one clicked, calling
-        onMeasuresSelected as it goes, and once more when the mouse is let go; a click past the
-        measures selects none. Nothing's added or taken out.
+    /** Measures selected, from one to another, in some parts, from one to another, by their numbers */
+    struct MeasureSelection
+    {
+        std::pair<int, int> measures, parts;
+
+        bool contains (int partNumber, int measure) const noexcept
+        {
+            return partNumber >= parts.first && partNumber <= parts.second && measure >= measures.first && measure <= measures.second;
+        }
+
+        bool operator== (const MeasureSelection&) const = default;
+    };
+
+    /** Turns selecting measures on or off. While it's on, dragging over the staves selects the
+        whole measures it goes over, in the parts it goes over, and a click selects the measure
+        clicked, in its part, calling onMeasuresSelected as it goes, and once more when the mouse
+        is let go; a click past the measures selects none. The drag can go on from this view's
+        staves to another's, as findViewAt finds them. Nothing's added or taken out.
     */
     void setSelecting (bool);
-    std::function<void (std::optional<std::pair<int, int>> measures, bool finished)> onMeasuresSelected;
+    std::function<void (std::optional<MeasureSelection>, bool finished)> onMeasuresSelected;
 
-    /** Shows measures as selected, from one to another, or none. */
-    void setMeasureSelection (std::optional<std::pair<int, int>>);
+    /** The view whose staves are at a point on the screen, or the nearest, e.g. another part's,
+        or another line of a page, for a drag that starts here to go on to. Without it, a drag stays in this view.
+    */
+    std::function<StaffView* (juce::Point<int> screenPosition)> findViewAt;
+
+    /** Shows measures as selected, in the parts they're selected in, or none. A view shows them
+        if its part's among them.
+    */
+    void setMeasureSelection (std::optional<MeasureSelection>);
 
     /** Turns moving the selected measures on or off. While it's on, dragging them calls
         onMoveTargetChanged with the barline nearest the mouse that they'd go to, or none, where
@@ -193,12 +214,12 @@ public:
     std::function<void()> onSelectionDragStarted, onSelectionDragFinished;
 
     /** Shows where the selected measures would go, as a line at a barline, counting from 0 before
-        the first measure, or nothing.
+        the first measure, or nothing, if this view's part is one of theirs.
     */
     void setMoveTarget (std::optional<int> barline);
 
-    /** The barline nearest a point across the view: 0 before the first measure, up to the
-        number of measures, after the last.
+    /** The barline nearest a point across the view, of those it shows: 0 before the first
+        measure, up to the number of measures, after the last.
     */
     int getBarlineAt (float x) const;
 
@@ -207,8 +228,13 @@ public:
     */
     std::optional<int> getMoveTargetAt (float x) const;
 
-    /** Pushes the selected measures on, or back, to follow the mouse past the end of the score. */
-    void pushSelection (float x);
+    /** The measure at a point across the view, or past either end of what it shows, the nearest */
+    int findNearestMeasure (float x) const;
+
+    /** Pushes the selected measures on, or back, to follow the mouse past the end of the score,
+        the mouse being at a point across a view, this or another that shows the measures.
+    */
+    void pushSelection (const StaffView& mouseView, float x);
 
     /** Lets go of the selected measures, if they're being dragged. */
     void finishDraggingSelection();
@@ -963,6 +989,11 @@ private:
     /** Puts the buttons for what's selected over it, if its first is shown here, or hides them. */
     void updateSelectionActions();
 
+    /** The view a drag from this one is over, as findViewAt finds it, or this one, and how far
+        across it the mouse is.
+    */
+    StaffView& getViewAt (const juce::MouseEvent&, float& x);
+
     /** Whether something's selected, or would be by the box being dragged. */
     bool isItemSelected (const WrittenItem&) const;
 
@@ -1000,8 +1031,8 @@ private:
     std::optional<SlurDrag> slurDrag;
     bool erasing = false, erasingStroke = false;    // the eraser's chosen, and its button's down
     bool selecting = false, movingMeasures = false;
-    std::optional<std::pair<int, int>> measureSelection;    // shown as selected, from one measure to another
-    std::optional<int> selectionAnchor;             // the measure a drag selecting measures started at
+    std::optional<MeasureSelection> measureSelection;    // shown as selected, if this view's part is one of theirs
+    std::optional<std::pair<int, int>> selectionAnchor;  // the part and measure a drag selecting measures started at
     bool draggingSelection = false;                 // the selected measures being dragged, to move them
     float selectionHold = 0.0f;                     // how far into them the mouse took hold of them
     int measuresPushed = 0;                         // how many empty measures the drag has put in before them

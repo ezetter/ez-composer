@@ -615,7 +615,7 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse)
     eraserButton.onClick = [this] { setErasing (! eraserButton.getToggleState()); };
 
     // Select picks out whole measures, to delete or move, with the buttons over them.
-    selectButton.setTooltip ("Select measures: drag across them, then delete them, or move them between others");
+    selectButton.setTooltip ("Select measures: drag across them, and down across instruments for more than one, then delete them, or move them between others");
     selectButton.onClick = [this] { setSelecting (! isSelecting()); };
     deleteMeasuresButton.onClick = [this] { deleteSelectedMeasures(); };
     moveMeasuresButton.onClick = [this] { setMovingMeasures (! moveMeasuresButton.getToggleState()); };
@@ -1196,7 +1196,7 @@ void MainComponent::scoreChanged()
     updateTempoArrows();
 
     // The selected measures stay selected while they're there.
-    if (selectedMeasures.has_value() && selectedMeasures->second >= score.getNumMeasures())
+    if (selectedMeasures.has_value() && (selectedMeasures->measures.second >= score.getNumMeasures() || selectedMeasures->parts.second >= score.getNumParts()))
         selectMeasures ({}, true);
     else
         positionSelectionButtons();
@@ -1359,6 +1359,9 @@ void MainComponent::setActivePart (int part)
     }
 
     updatePartArrows();
+
+    // On the score page, Delete and Move show over the measures selected in the part shown.
+    positionSelectionButtons();
 
     // The chord window is for the active part's chords.
     if (const auto* editor = getChordEditor(); editor != nullptr && editor->getPart() != part)
@@ -1538,6 +1541,34 @@ void MainComponent::insertTrack (int index, bool reloadFromSettings)
     setMuted (index, reloadFromSettings && settings.getBoolValue (getMutedKey (index), false), false);
 }
 
+StaffView* MainComponent::findViewAt (juce::Point<int> screenPosition) const
+{
+    if (showingScorePage)
+    {
+        // The line the point's level with, or the nearest above or below
+        const auto y = scorePage.getLocalPoint (nullptr, screenPosition).y;
+        StaffView* nearest = nullptr;
+        auto nearestDistance = std::numeric_limits<int>::max();
+
+        for (const auto& line : scorePage.lines)
+        {
+            const auto top = line->getBounds().getY();
+            const auto distance = y < top ? top - y : y >= line->getBottom() ? y - line->getBottom() + 1 : 0;
+
+            if (distance < nearestDistance)
+            {
+                nearest = line.get();
+                nearestDistance = distance;
+            }
+        }
+
+        return nearest;
+    }
+
+    const auto part = staffSystems.getPartAt (staffSystems.getLocalPoint (nullptr, screenPosition).y);
+    return part.has_value() && juce::isPositiveAndBelow (*part, (int) staffSystems.views.size()) ? staffSystems.views[(size_t) *part].get() : nullptr;
+}
+
 std::vector<StaffView*> MainComponent::getViews() const
 {
     std::vector<StaffView*> views;
@@ -1619,8 +1650,9 @@ void MainComponent::configureView (StaffView& view)
     view.onItemsMoved = [this] (int slots, int steps) { moveSelection (slots, steps); };
     view.onMoveEnded = [this] { clearItemSelection(); };
 
-    // Selecting measures in any part selects them in all of them, and moves them in all of them.
-    view.onMeasuresSelected = [this] (std::optional<std::pair<int, int>> measures, bool finished) { selectMeasures (measures, finished); };
+    // Selecting measures selects them in the parts dragged over, and moves them in those parts.
+    view.onMeasuresSelected = [this] (std::optional<StaffView::MeasureSelection> measures, bool finished) { selectMeasures (measures, finished); };
+    view.findViewAt = [this] (juce::Point<int> screenPosition) { return findViewAt (screenPosition); };
     view.onMoveTargetChanged = [this] (std::optional<int> barline) { showMoveTarget (barline); };
     view.onMeasuresMoved = [this] (int barline) { moveSelectedMeasures (barline); };
     view.onSelectionPushed = [this] (int change) { pushSelectedMeasures (change); };
@@ -1678,6 +1710,10 @@ void MainComponent::updateTracks()
 
     // The tracks after the change have new numbers.
     numberTracks();
+
+    // Measures selected in parts that have moved, or gone, aren't selected any more.
+    if (selectedMeasures.has_value() && selectedMeasures->parts.second >= firstChange)
+        selectMeasures ({}, true);
 
     // A chord being edited in a part that's moved, or gone, can't be any more.
     if (const auto* editor = getChordEditor(); editor != nullptr && editor->getPart() >= firstChange)
@@ -2861,7 +2897,7 @@ void MainComponent::stopSelecting()
         view->setSelecting (false);
 }
 
-void MainComponent::selectMeasures (std::optional<std::pair<int, int>> measures, bool finished)
+void MainComponent::selectMeasures (std::optional<StaffView::MeasureSelection> measures, bool finished)
 {
     // A new selection being dragged out isn't being moved.
     if (! finished || ! measures.has_value())
@@ -2876,16 +2912,33 @@ void MainComponent::selectMeasures (std::optional<std::pair<int, int>> measures,
     positionSelectionButtons();
 }
 
+std::vector<int> MainComponent::getSelectedParts() const
+{
+    std::vector<int> parts;
+
+    if (selectedMeasures.has_value())
+        for (auto part = selectedMeasures->parts.first; part <= selectedMeasures->parts.second; ++part)
+            parts.push_back (part);
+
+    return parts;
+}
+
+bool MainComponent::isEveryPartSelected() const
+{
+    return selectedMeasures.has_value() && selectedMeasures->parts.first == 0 && selectedMeasures->parts.second >= score.getNumParts() - 1;
+}
+
 void MainComponent::deleteSelectedMeasures()
 {
     if (! selectedMeasures.has_value())
         return;
 
     // The chord window's measure may be among them, or move.
-    const auto [first, last] = *selectedMeasures;
+    const auto [first, last] = selectedMeasures->measures;
+    const auto parts = getSelectedParts();
     closeChordEditor();
     selectMeasures ({}, true);
-    score.removeMeasures (first, last - first + 1);
+    score.removeMeasures (first, last - first + 1, parts);
 }
 
 void MainComponent::setMovingMeasures (bool shouldMove)
@@ -2904,16 +2957,17 @@ void MainComponent::moveSelectedMeasures (int barline)
     if (! selectedMeasures.has_value())
         return;
 
-    const auto [first, last] = *selectedMeasures;
+    const auto selection = *selectedMeasures;
+    const auto [first, last] = selection.measures;
     const auto count = last - first + 1;
     showMoveTarget ({});
     closeChordEditor();
 
     // They stay selected where they go, the measures numbered as they are now.
-    if (score.moveMeasures (first, count, barline))
+    if (score.moveMeasures (first, count, barline, getSelectedParts()))
     {
         const auto movedTo = barline < first ? barline : barline - count;
-        selectMeasures (std::pair { movedTo, movedTo + count - 1 }, true);
+        selectMeasures (StaffView::MeasureSelection { { movedTo, movedTo + count - 1 }, selection.parts }, true);
     }
 }
 
@@ -2922,20 +2976,28 @@ void MainComponent::pushSelectedMeasures (int change)
     if (! selectedMeasures.has_value() || change == 0)
         return;
 
-    const auto [first, last] = *selectedMeasures;
+    const auto selection = *selectedMeasures;
+    const auto [first, last] = selection.measures;
+    const auto parts = getSelectedParts();
+    const auto every = isEveryPartSelected();
     closeChordEditor();
 
     // An empty measure goes in before them, and they stay selected where they go; or the one
     // before them comes out, and they're selected where they'll be first, so they stay selected.
+    // In some parts, the score gets a measure longer, empty in the others, and loses it again.
     if (change > 0)
     {
-        if (score.insertMeasures (first, 1))
-            selectMeasures (std::pair { first + 1, last + 1 }, true);
+        if (score.insertMeasures (first, 1, parts))
+            selectMeasures (StaffView::MeasureSelection { { first + 1, last + 1 }, selection.parts }, true);
     }
     else if (first > 0)
     {
-        selectMeasures (std::pair { first - 1, last - 1 }, true);
-        score.removeMeasures (first - 1, 1);
+        selectMeasures (StaffView::MeasureSelection { { first - 1, last - 1 }, selection.parts }, true);
+        score.removeMeasures (first - 1, 1, parts);
+
+        if (! every)
+            score.removeLastMeasure();
+
         positionSelectionButtons();
     }
 }
@@ -2949,7 +3011,8 @@ void MainComponent::showMoveTarget (std::optional<int> barline)
 void MainComponent::positionSelectionButtons()
 {
     const auto show = isSelecting() && selectionFinished && selectedMeasures.has_value() && ! staffSystems.views.empty()
-                   && selectedMeasures->second < score.getNumMeasures();
+                   && selectedMeasures->measures.second < score.getNumMeasures() && selectedMeasures->parts.second < (int) staffSystems.views.size()
+                   && (! showingScorePage || (activePart >= selectedMeasures->parts.first && activePart <= selectedMeasures->parts.second));
 
     deleteMeasuresButton.setVisible (show);
     moveMeasuresButton.setVisible (show);
@@ -2963,7 +3026,8 @@ void MainComponent::positionSelectionButtons()
     if (showingScorePage)
     {
         // Over the selection's first line, level with the middle of its staves
-        const auto* line = scorePage.getLineOf (selectedMeasures->first);
+        const auto [firstMeasure, lastMeasure] = selectedMeasures->measures;
+        const auto* line = scorePage.getLineOf (firstMeasure);
 
         if (line == nullptr)
         {
@@ -2972,23 +3036,28 @@ void MainComponent::positionSelectionButtons()
             return;
         }
 
-        const auto lastOnLine = juce::jmin (selectedMeasures->second, line->getShownMeasures().getEnd() - 1);
-        const auto selection = line->getMeasureArea (selectedMeasures->first).getUnion (line->getMeasureArea (lastOnLine)).translated (line->getX(), line->getBounds().getY());
+        const auto lastOnLine = juce::jmin (lastMeasure, line->getShownMeasures().getEnd() - 1);
+        const auto selection = line->getMeasureArea (firstMeasure).getUnion (line->getMeasureArea (lastOnLine)).translated (line->getX(), line->getBounds().getY());
         const auto staves = line->getStavesRange();
         pair = juce::Rectangle<int> (width, selectionButtonHeight).withCentre ({ selection.getCentreX(), line->getBounds().getY() + staves.getStart() + staves.getLength() / 2 });
     }
     else
     {
-        // Over the part of the selection that's in view, or the side of the view nearest it,
-        // halfway down what's in view
+        // Over the part of the selection that's in view, or the side of the view nearest it, and
+        // halfway down the selected parts' staves that are in view, or what's in view
         const auto& view = *staffSystems.views[0];
-        const auto selection = view.getMeasureArea (selectedMeasures->first).getUnion (view.getMeasureArea (selectedMeasures->second)).translated (view.getX(), 0);
+        const auto [firstMeasure, lastMeasure] = selectedMeasures->measures;
+        const auto selection = view.getMeasureArea (firstMeasure).getUnion (view.getMeasureArea (lastMeasure)).translated (view.getX(), 0);
         const auto viewArea = staffViewport.getViewArea();
         const auto left = juce::jmax (selection.getX(), viewArea.getX()), right = juce::jmin (selection.getRight(), viewArea.getRight());
         const auto centreX = left <= right ? (left + right) / 2
                            : selection.getRight() < viewArea.getX() ? viewArea.getX() + width / 2
                                                                     : viewArea.getRight() - width / 2;
-        pair = juce::Rectangle<int> (width, selectionButtonHeight).withCentre ({ centreX, viewArea.getCentreY() });
+        const auto& firstView = *staffSystems.views[(size_t) selectedMeasures->parts.first];
+        const auto& lastView = *staffSystems.views[(size_t) selectedMeasures->parts.second];
+        const auto staves = juce::Range<int> (firstView.getBounds().getY(), lastView.getBottom()).getIntersectionWith ({ viewArea.getY(), viewArea.getBottom() });
+        const auto centreY = staves.isEmpty() ? viewArea.getCentreY() : staves.getStart() + staves.getLength() / 2;
+        pair = juce::Rectangle<int> (width, selectionButtonHeight).withCentre ({ centreX, centreY });
     }
 
     deleteMeasuresButton.setBounds (pair.removeFromLeft (deleteMeasuresWidth));
@@ -2997,13 +3066,17 @@ void MainComponent::positionSelectionButtons()
     for (auto* button : { &deleteMeasuresButton, &moveMeasuresButton })
         button->toFront (false);
 
-    // A page keeps at least one measure. All of them can still be pushed on, past the end.
-    const auto all = selectedMeasures->first == 0 && selectedMeasures->second == score.getNumMeasures() - 1;
+    // A page keeps at least one measure. All of them can still be pushed on, past the end. In
+    // some instruments, they can all go, leaving those instruments' measures empty.
+    const auto every = isEveryPartSelected();
+    const auto all = every && selectedMeasures->measures.first == 0 && selectedMeasures->measures.second == score.getNumMeasures() - 1;
+    const auto which = every ? juce::String ("in every instrument") : selectedMeasures->parts.first == selectedMeasures->parts.second ? juce::String ("in this instrument only") : juce::String ("in these instruments only");
     deleteMeasuresButton.setEnabled (! all);
     deleteMeasuresButton.setTooltip (all ? "All the measures are selected, and a page keeps at least one"
-                                         : "Delete the selected measures, in every instrument; the measures after them move up");
-    moveMeasuresButton.setTooltip (moveMeasuresButton.getToggleState() ? "Drag the selected measures between others, or on past the end for empty measures before them. Click Move again to stop."
-                                                                       : "Move the selected measures: then drag them between others, or on past the end for empty measures before them");
+                                   : every ? "Delete the selected measures, in every instrument; the measures after them move up"
+                                           : "Delete the selected measures, " + which + "; their measures after them move up, leaving empty measures at the end");
+    moveMeasuresButton.setTooltip (moveMeasuresButton.getToggleState() ? "Drag the selected measures between others, or on past the end for empty measures before them, " + which + ". Click Move again to stop."
+                                                                       : "Move the selected measures, " + which + ": then drag them between others, or on past the end for empty measures before them");
 }
 
 void MainComponent::showPartTitles()

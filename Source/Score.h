@@ -665,6 +665,16 @@ public:
     */
     bool moveMeasures (int first, int count, int toBarline);
 
+    /** The same, for some of the parts, by their numbers, or for all of them if they're all
+        given. In some of the parts, measures go in, come out and move in just those parts, the
+        others and the repeat signs staying as they are, and the score keeps its length: measures
+        taken out leave empty ones at the end of those parts, and measures put in push those
+        parts' last measures on, past the end, so the score gets as many more, empty in the other parts.
+    */
+    bool removeMeasures (int first, int count, const std::vector<int>& parts);
+    bool insertMeasures (int toBarline, int count, const std::vector<int>& parts);
+    bool moveMeasures (int first, int count, int toBarline, const std::vector<int>& parts);
+
     //==============================================================================
     /** Adds a note, as long as it asks, or as long as fits in what's left of the measure: the
         longest of a whole, dotted half, half, dotted quarter, quarter, dotted eighth, eighth, 16th

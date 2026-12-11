@@ -380,6 +380,99 @@ bool Score::moveMeasures (int first, int count, int toBarline)
     return true;
 }
 
+namespace
+{
+    /** Whether some parts' numbers are all of a score's parts, each once */
+    bool isEveryPart (std::vector<int> parts, int numParts)
+    {
+        std::sort (parts.begin(), parts.end());
+        parts.erase (std::unique (parts.begin(), parts.end()), parts.end());
+        return (int) parts.size() == numParts;
+    }
+
+    /** Some parts' numbers that a score has, each once */
+    std::vector<int> getPartsIn (std::vector<int> parts, int numParts)
+    {
+        parts.erase (std::remove_if (parts.begin(), parts.end(), [numParts] (int part) { return ! juce::isPositiveAndBelow (part, numParts); }), parts.end());
+        std::sort (parts.begin(), parts.end());
+        parts.erase (std::unique (parts.begin(), parts.end()), parts.end());
+        return parts;
+    }
+}
+
+bool Score::removeMeasures (int first, int count, const std::vector<int>& someParts)
+{
+    if (isEveryPart (getPartsIn (someParts, getNumParts()), getNumParts()))
+        return removeMeasures (first, count);
+
+    const auto numMeasures = getNumMeasures();
+    const auto chosen = getPartsIn (someParts, getNumParts());
+
+    if (chosen.empty() || count <= 0 || first < 0 || first + count > numMeasures)
+        return false;
+
+    for (const auto index : chosen)
+    {
+        auto& measures = parts[(size_t) index].measures;
+        measures.erase (measures.begin() + first, measures.begin() + first + count);
+        measures.insert (measures.end(), (size_t) count, Measure {});
+    }
+
+    pruneTies();
+    sendSynchronousChangeMessage();
+    return true;
+}
+
+bool Score::insertMeasures (int toBarline, int count, const std::vector<int>& someParts)
+{
+    if (isEveryPart (getPartsIn (someParts, getNumParts()), getNumParts()))
+        return insertMeasures (toBarline, count);
+
+    const auto chosen = getPartsIn (someParts, getNumParts());
+
+    if (chosen.empty() || count <= 0 || toBarline < 0 || toBarline > getNumMeasures())
+        return false;
+
+    for (int index = 0; index < getNumParts(); ++index)
+    {
+        auto& measures = parts[(size_t) index].measures;
+        const auto in = std::binary_search (chosen.begin(), chosen.end(), index);
+        measures.insert (in ? measures.begin() + toBarline : measures.end(), (size_t) count, Measure {});
+    }
+
+    repeats.insert (repeats.end(), (size_t) count, RepeatSigns {});
+    pruneTies();
+    sendSynchronousChangeMessage();
+    return true;
+}
+
+bool Score::moveMeasures (int first, int count, int toBarline, const std::vector<int>& someParts)
+{
+    if (isEveryPart (getPartsIn (someParts, getNumParts()), getNumParts()))
+        return moveMeasures (first, count, toBarline);
+
+    const auto numMeasures = getNumMeasures();
+    const auto chosen = getPartsIn (someParts, getNumParts());
+
+    if (chosen.empty() || count <= 0 || first < 0 || first + count > numMeasures || toBarline < 0 || toBarline > numMeasures
+        || (toBarline >= first && toBarline <= first + count))
+        return false;
+
+    for (const auto index : chosen)
+    {
+        auto& measures = parts[(size_t) index].measures;
+
+        if (toBarline < first)
+            std::rotate (measures.begin() + toBarline, measures.begin() + first, measures.begin() + first + count);
+        else
+            std::rotate (measures.begin() + first, measures.begin() + first + count, measures.begin() + toBarline);
+    }
+
+    pruneTies();
+    sendSynchronousChangeMessage();
+    return true;
+}
+
 void Score::tidyEndings()
 {
     for (auto measure = 0; measure < getNumMeasures();)

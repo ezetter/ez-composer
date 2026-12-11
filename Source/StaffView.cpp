@@ -762,7 +762,7 @@ void StaffView::setSelecting (bool shouldSelect)
     repaint();
 }
 
-void StaffView::setMeasureSelection (std::optional<std::pair<int, int>> measures)
+void StaffView::setMeasureSelection (std::optional<MeasureSelection> measures)
 {
     if (measures != measureSelection)
     {
@@ -785,22 +785,27 @@ void StaffView::finishDraggingSelection()
         onSelectionDragFinished();
 }
 
-void StaffView::pushSelection (float x)
+void StaffView::pushSelection (const StaffView& mouseView, float x)
 {
     // With nothing after them, the selected measures follow the mouse on past the end, from where
     // it took hold of them, an empty measure going in before them for each one's width they go,
     // and coming out again as they come back, as long as it's one put in by this drag.
     while (measureSelection.has_value() && onSelectionPushed != nullptr)
     {
-        const auto [first, last] = *measureSelection;
+        const auto [first, last] = measureSelection->measures;
+        const auto& layouts = mouseView.measureLayouts;
+
+        if (last >= (int) layouts.size())
+            return;
+
         const auto start = x - selectionHold;
-        const auto selectionX = measureLayouts[(size_t) first].x;
+        const auto selectionX = layouts[(size_t) first].x;
         const auto emptyWidth = getMeasureWidth (score.getBeatsPerMeasure(), 1, measurePadding * staffSpace, 0.0f);
         auto change = 0;
 
         if (last == score.getNumMeasures() - 1 && start - selectionX > emptyWidth / 2.0f)
             change = 1;
-        else if (measuresPushed > 0 && first > 0 && selectionX - start > measureLayouts[(size_t) first - 1].width / 2.0f)
+        else if (measuresPushed > 0 && first > 0 && selectionX - start > layouts[(size_t) first - 1].width / 2.0f)
             change = -1;
 
         if (change == 0)
@@ -809,7 +814,7 @@ void StaffView::pushSelection (float x)
         onSelectionPushed (change);
 
         // Unless it didn't happen
-        if (! measureSelection.has_value() || measureSelection->first != first + change)
+        if (! measureSelection.has_value() || measureSelection->measures.first != first + change)
             return;
 
         measuresPushed += change;
@@ -827,10 +832,11 @@ void StaffView::setMoveTarget (std::optional<int> barline)
 
 int StaffView::getBarlineAt (float x) const
 {
-    auto nearest = 0;
+    const auto shown = getShownMeasures();
+    auto nearest = shown.getStart();
     auto nearestDistance = std::numeric_limits<float>::max();
 
-    for (int barline = 0; barline <= (int) measureLayouts.size(); ++barline)
+    for (int barline = shown.getStart(); barline <= shown.getEnd(); ++barline)
     {
         const auto barlineX = barline < (int) measureLayouts.size() ? measureLayouts[(size_t) barline].x : (float) getFinalBarlineX();
 
@@ -851,7 +857,32 @@ std::optional<int> StaffView::getMoveTargetAt (float x) const
 
     // Not one of their own barlines, where they are already
     const auto barline = getBarlineAt (x);
-    return barline >= measureSelection->first && barline <= measureSelection->second + 1 ? std::nullopt : std::optional (barline);
+    const auto [first, last] = measureSelection->measures;
+    return barline >= first && barline <= last + 1 ? std::nullopt : std::optional (barline);
+}
+
+int StaffView::findNearestMeasure (float x) const
+{
+    if (const auto measure = findMeasure (x); measure >= 0)
+        return measure;
+
+    const auto shown = getShownMeasures();
+
+    if (shown.isEmpty())
+        return 0;
+
+    return x < measureLayouts[(size_t) shown.getStart()].x ? shown.getStart() : shown.getEnd() - 1;
+}
+
+StaffView& StaffView::getViewAt (const juce::MouseEvent& e, float& x)
+{
+    auto* view = findViewAt != nullptr ? findViewAt (e.getScreenPosition()) : nullptr;
+
+    if (view == nullptr)
+        view = this;
+
+    x = view->getLocalPoint (nullptr, e.getScreenPosition()).toFloat().x;
+    return *view;
 }
 
 bool StaffView::isAddingNotes() const noexcept
@@ -2430,10 +2461,23 @@ void StaffView::paint (juce::Graphics& g)
         }
     }
 
-    // The selected measures, in one box, and a line where they'd go, if they're being moved
-    if (measureSelection.has_value() && measureSelection->second < (int) measureLayouts.size())
+    // The selected measures, in one box, and a line where they'd go, if they're being moved, if
+    // they're selected in this view's part. On a line of a page, the box is just its measures.
+    const auto shownSelection = [this]() -> std::optional<std::pair<int, int>>
     {
-        const auto first = getMeasureBox (measureSelection->first), last = getMeasureBox (measureSelection->second);
+        if (! measureSelection.has_value() || part < measureSelection->parts.first || part > measureSelection->parts.second
+            || measureSelection->measures.second >= (int) measureLayouts.size())
+            return {};
+
+        const auto shown = getShownMeasures();
+        const auto first = juce::jmax (measureSelection->measures.first, shown.getStart());
+        const auto last = juce::jmin (measureSelection->measures.second, shown.getEnd() - 1);
+        return first <= last ? std::optional (std::pair { first, last }) : std::nullopt;
+    }();
+
+    if (shownSelection.has_value())
+    {
+        const auto first = getMeasureBox (shownSelection->first), last = getMeasureBox (shownSelection->second);
         const auto box = first.withRight (last.getRight());
         g.setColour (selectionColour.withAlpha (0.12f));
         g.fillRoundedRectangle (box, 0.7f * staffSpace);
@@ -2441,7 +2485,9 @@ void StaffView::paint (juce::Graphics& g)
         g.drawRoundedRectangle (box.reduced (1.0f), 0.7f * staffSpace, 2.0f);
     }
 
-    if (moveTarget.has_value() && ! measureLayouts.empty())
+    if (moveTarget.has_value() && ! measureLayouts.empty() && measureSelection.has_value()
+        && part >= measureSelection->parts.first && part <= measureSelection->parts.second
+        && getShownMeasures().getStart() <= *moveTarget && *moveTarget <= getShownMeasures().getEnd())
     {
         const auto x = *moveTarget < (int) measureLayouts.size() ? measureLayouts[(size_t) *moveTarget].x : (float) getFinalBarlineX();
         const auto box = getMeasureBox (0);
@@ -4589,7 +4635,7 @@ void StaffView::mouseMove (const juce::MouseEvent& e)
     if (selecting)
     {
         const auto measure = findMeasure (e.position.x);
-        const auto overSelection = movingMeasures && measureSelection.has_value() && measure >= measureSelection->first && measure <= measureSelection->second;
+        const auto overSelection = movingMeasures && measureSelection.has_value() && measureSelection->contains (part, measure);
         setMouseCursor (overSelection ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
         return;
     }
@@ -4843,11 +4889,11 @@ void StaffView::mouseDown (const juce::MouseEvent& e)
     {
         const auto measure = findMeasure (e.position.x);
 
-        if (movingMeasures && measureSelection.has_value() && measure >= measureSelection->first && measure <= measureSelection->second)
+        if (movingMeasures && measureSelection.has_value() && measureSelection->contains (part, measure))
         {
             draggingSelection = true;
             measuresPushed = 0;
-            selectionHold = e.position.x - measureLayouts[(size_t) measureSelection->first].x;
+            selectionHold = e.position.x - measureLayouts[(size_t) measureSelection->measures.first].x;
 
             if (onSelectionDragStarted != nullptr)
                 onSelectionDragStarted();
@@ -4857,10 +4903,10 @@ void StaffView::mouseDown (const juce::MouseEvent& e)
             return;
         }
 
-        selectionAnchor = measure >= 0 ? std::optional (measure) : std::nullopt;
+        selectionAnchor = measure >= 0 ? std::optional (std::pair { part, measure }) : std::nullopt;
 
         if (onMeasuresSelected != nullptr)
-            onMeasuresSelected (measure >= 0 ? std::optional (std::pair { measure, measure }) : std::nullopt, false);
+            onMeasuresSelected (measure >= 0 ? std::optional (MeasureSelection { { measure, measure }, { part, part } }) : std::nullopt, false);
 
         return;
     }
@@ -5053,12 +5099,18 @@ void StaffView::mouseDrag (const juce::MouseEvent& e)
     if (draggingSelection)
     {
         if (auto* viewport = findParentComponentOfClass<juce::Viewport>())
-            viewport->autoScroll (viewport->getLocalPoint (this, e.position).roundToInt().x, viewport->getHeight() / 2, 40, 24);
+        {
+            // Across the page, a drag can go up or down to another line, so it scrolls that way.
+            const auto point = viewport->getLocalPoint (this, e.position).roundToInt();
+            viewport->autoScroll (point.x, pageLine.has_value() ? point.y : viewport->getHeight() / 2, 40, 24);
+        }
 
-        pushSelection (e.position.x);
+        auto x = 0.0f;
+        auto& mouseView = getViewAt (e, x);
+        pushSelection (mouseView, x);
 
         if (onMoveTargetChanged != nullptr)
-            onMoveTargetChanged (measuresPushed > 0 ? std::nullopt : getMoveTargetAt (e.position.x));
+            onMoveTargetChanged (measuresPushed > 0 ? std::nullopt : mouseView.getMoveTargetAt (x));
 
         return;
     }
@@ -5067,13 +5119,24 @@ void StaffView::mouseDrag (const juce::MouseEvent& e)
     // or the nearest, past either end
     if (selecting && selectionAnchor.has_value())
     {
-        auto measure = findMeasure (e.position.x);
+        if (auto* viewport = findParentComponentOfClass<juce::Viewport>())
+        {
+            const auto point = viewport->getLocalPoint (this, e.position).roundToInt();
+            viewport->autoScroll (point.x, point.y, 40, 24);
+        }
 
-        if (measure < 0)
-            measure = ! measureLayouts.empty() && e.position.x < measureLayouts.front().x ? 0 : score.getNumMeasures() - 1;
+        // In the parts from the one it started in to the one the mouse is over, or on a page, on
+        // the lines from the one it started on
+        auto x = 0.0f;
+        const auto& mouseView = getViewAt (e, x);
+        const auto measure = mouseView.measureLayouts.empty() ? selectionAnchor->second : mouseView.findNearestMeasure (x);
+        const auto [anchorPart, anchorMeasure] = *selectionAnchor;
+        const auto mousePart = mouseView.getPart();
 
         if (onMeasuresSelected != nullptr)
-            onMeasuresSelected (std::pair { juce::jmin (*selectionAnchor, measure), juce::jmax (*selectionAnchor, measure) }, false);
+            onMeasuresSelected (MeasureSelection { { juce::jmin (anchorMeasure, measure), juce::jmax (anchorMeasure, measure) },
+                                                   { juce::jmin (anchorPart, mousePart), juce::jmax (anchorPart, mousePart) } },
+                                false);
 
         return;
     }
@@ -5268,7 +5331,9 @@ void StaffView::mouseUp (const juce::MouseEvent& e)
     // been pushed on past the end, where they are already.
     if (draggingSelection)
     {
-        const auto target = measuresPushed > 0 ? std::nullopt : getMoveTargetAt (e.position.x);
+        auto x = 0.0f;
+        const auto& mouseView = getViewAt (e, x);
+        const auto target = measuresPushed > 0 ? std::nullopt : mouseView.getMoveTargetAt (x);
 
         if (onMoveTargetChanged != nullptr)
             onMoveTargetChanged ({});

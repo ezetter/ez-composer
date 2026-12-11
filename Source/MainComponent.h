@@ -284,6 +284,9 @@ private:
     /** Every view of a part's staves: each part's, one under another, and the score page's lines */
     std::vector<StaffView*> getViews() const;
 
+    /** The staves shown at a point on the screen, or the nearest: a part's, or on the score page, a line's */
+    StaffView* findViewAt (juce::Point<int> screenPosition) const;
+
     /** Sets up a view of a part's staves to do what the others do: clicks, the tool chosen, and
         what it calls back.
     */
@@ -471,13 +474,22 @@ private:
     /** Turns selecting off, leaving whatever else is chosen as it is. */
     void stopSelecting();
 
-    /** Selects measures on the page being edited, from one to another, or none, in every part.
-        Once they're selected, with the mouse let go, Delete and Move show over them. A new
-        selection being dragged out stops moving the last.
+    /** Selects measures on the page being edited, from one to another, in some parts, from one
+        to another, or none. Once they're selected, with the mouse let go, Delete and Move show
+        over them. A new selection being dragged out stops moving the last.
     */
-    void selectMeasures (std::optional<std::pair<int, int>>, bool finished);
+    void selectMeasures (std::optional<StaffView::MeasureSelection>, bool finished);
 
-    /** Takes out the selected measures, in every part, with everything in them; the measures after them move up. */
+    /** The parts the selected measures are selected in, by their numbers, or none */
+    std::vector<int> getSelectedParts() const;
+
+    /** Whether the selected measures are selected in every part */
+    bool isEveryPartSelected() const;
+
+    /** Takes out the selected measures, in the parts they're selected in, with everything in
+        them; the measures after them move up. In every part, the score gets shorter; in some,
+        those parts get empty measures at the end.
+    */
     void deleteSelectedMeasures();
 
     /** Turns moving the selected measures on or off, as Move does: while it's on, they can be dragged to another place. */
@@ -493,7 +505,7 @@ private:
     */
     void pushSelectedMeasures (int change);
 
-    /** Shows where the selected measures would go, as they're dragged, in every part. */
+    /** Shows where the selected measures would go, as they're dragged, in the parts they're selected in. */
     void showMoveTarget (std::optional<int> barline);
 
     /** Puts Delete and Move over the selected measures, halfway down what's in view, once
@@ -946,7 +958,7 @@ private:
 
     NameEditCommitter nameEditCommitter;
     juce::TextButton deleteMeasuresButton { "Delete" }, moveMeasuresButton { "Move" };     // over the selected measures
-    std::optional<std::pair<int, int>> selectedMeasures;    // on the page being edited, from one measure to another
+    std::optional<StaffView::MeasureSelection> selectedMeasures;    // on the page being edited, from one measure to another, in some parts
     bool selectionFinished = false;     // the mouse has been let go, so Delete and Move show
 
     // After the final barline, halfway down what's in view: + and − for adding a measure at the
