@@ -70,7 +70,7 @@ struct Tuplet
     std::vector<music::Pitch> pitches;  // one for each of its notes, from 2 to 10
     bool staccato = false;
     int voice = 0;          // which of its staff's voices it's in
-    std::vector<juce::uint8> articulations;     // each note's tenuto, accent and staccato, as Score::tenutoBit and the others, or none
+    std::vector<juce::uint8> articulations {};  // each note's tenuto, accent and staccato, as Score::tenutoBit and the others, or none
 
     int getNumNotes() const noexcept { return (int) pitches.size(); }
 
@@ -144,7 +144,7 @@ struct Passage
         std::vector<music::Pitch> pitches;
         bool staccato = false;
         int voice = 0;
-        std::vector<juce::uint8> articulations;     // each note's
+        std::vector<juce::uint8> articulations {};  // each note's
     };
 
     /** A slur over the passage's notes, from where its first note starts to where its last does */

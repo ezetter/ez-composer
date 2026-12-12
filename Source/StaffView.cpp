@@ -2757,20 +2757,57 @@ void StaffView::clickTempo (std::pair<int, double> point)
 
 juce::Rectangle<float> StaffView::getFermataBounds (const FermataPoint& point) const
 {
-    // Centred over the notehead, just clear of the music on its side: over the treble staff, or
-    // under the bass, with the arc's open side towards the notes.
+    // Centred over the notehead, just clear of the notes it's over, and of their stems and marks,
+    // and of the staff: over the treble staff, or under the bass, with the arc's open side
+    // towards the notes.
     const auto above = point.staff == Staff::treble;
     const auto glyph = glyphs.getPath (above ? Smufl::fermataAbove : Smufl::fermataBelow).getBounds();
     const auto x = getOnsetX (point.measure, point.beat);
+    const auto clearance = juce::jmax (0.8f, getFermataReach (point) + 0.6f);
 
     if (above)
     {
-        const auto bottom = getStaffTop (Staff::treble) - juce::jmax (0.8f, reachAbove + 0.5f) * staffSpace;
+        const auto bottom = getStaffTop (Staff::treble) - clearance * staffSpace;
         return glyph.withPosition (x - glyph.getWidth() / 2.0f, bottom - glyph.getHeight());
     }
 
-    const auto top = getStaffTop (Staff::bass) + (staffHeight + juce::jmax (0.8f, reachBelow + 0.5f)) * staffSpace;
+    const auto top = getStaffTop (Staff::bass) + (staffHeight + clearance) * staffSpace;
     return glyph.withPosition (x - glyph.getWidth() / 2.0f, top);
+}
+
+float StaffView::getFermataReach (const FermataPoint& point) const
+{
+    if (! juce::isPositiveAndBelow (point.measure, (int) measureLayouts.size()))
+        return 0.0f;
+
+    const auto above = point.staff == Staff::treble;
+    const auto outward = above ? 1 : -1;
+    auto reach = 0.0f;
+
+    for (const auto* content : measureLayouts[(size_t) point.measure].content.getVoices (point.staff))
+    {
+        for (const auto& event : content->events)
+        {
+            if (event.isRest() || std::abs (event.onset - point.beat) > 1.0e-9)
+                continue;
+
+            const auto layout = layOutEvent (event, point.staff, point.measure, *content);
+            auto extreme = above ? layout.positions.back() : layout.positions.front();
+
+            // A stem going its way, a little longer if it may be beamed or have a tuplet's number
+            if (hasStem (event.duration) && layout.stemUp == above)
+                extreme += outward * (7 + (event.tupletStart.has_value() ? 3 : 0));
+
+            // Its staccato dot, tenuto and accent, when they're on its side
+            if (const auto marks = (event.staccato ? 1 : 0) + (event.tenuto ? 1 : 0) + (event.accent ? 1 : 0); marks > 0 && layout.stemUp != above)
+                extreme = above ? juce::jmax (extreme, layout.getArticulationPosition (marks - 1) + (event.accent ? 1 : 0))
+                                : juce::jmin (extreme, layout.getArticulationPosition (marks - 1) - (event.accent ? 1 : 0));
+
+            reach = juce::jmax (reach, above ? (float) (extreme - topLine) / 2.0f : (float) -extreme / 2.0f);
+        }
+    }
+
+    return reach;
 }
 
 void StaffView::drawFermatas (juce::Graphics& g) const
@@ -4626,29 +4663,49 @@ std::optional<StaffView::SlurShape> StaffView::getSlurShape (const SlurMark& slu
         if (! hasStem || layout.stemUp != above)
             return head;
 
+        // A beamed or flagged note's stem may reach a little further, to its beam.
+        const auto beamed = layout.duration == Duration::eighth || layout.duration == Duration::dottedEighth || layout.duration == Duration::sixteenth
+                         || layout.duration == Duration::thirtySecond || layout.duration == Duration::sixtyFourth;
         const auto middle = getY (slur.staff, middleLine);
-        const auto tip = head + direction * (stemLength - 0.5f) * staffSpace;
+        const auto tip = head + direction * (stemLength - 0.5f + (beamed ? 0.5f : 0.0f)) * staffSpace;
         return above ? juce::jmin (tip, layout.toMiddleLine ? middle : tip) : juce::jmax (tip, layout.toMiddleLine ? middle : tip);
     };
 
     const auto endX = toScoreBeats (slur.measure, slur.beat) + slur.length;
     const auto [lastMeasure, lastBeat] = fromScoreBeats (endX);
+    const auto endsOnNote = [&] (bool first)
+    {
+        if (layouts.empty())
+            return false;
+
+        const auto& layout = first ? layouts.front() : layouts.back();
+        return std::abs (toScoreBeats (notes[first ? 0 : notes.size() - 1].first, layout.onset)
+                         - (first ? toScoreBeats (slur.measure, slur.beat) : endX)) < slurNoteTolerance;
+    };
+
+    const auto startsOnNote = endsOnNote (true), stopsOnNote = endsOnNote (false);
     const auto lastAt = [&] (bool first)
     {
-        // At its note, or where it would be, if it's not there
-        if (! layouts.empty())
+        // At its note, just past it
+        if (first ? startsOnNote : stopsOnNote)
         {
             const auto& layout = first ? layouts.front() : layouts.back();
-            const auto onsetMatches = std::abs (toScoreBeats (notes[first ? 0 : notes.size() - 1].first, layout.onset)
-                                                - (first ? toScoreBeats (slur.measure, slur.beat) : endX)) < slurNoteTolerance;
-
-            if (onsetMatches)
-                return juce::Point<float> (layout.centreX + (first ? 0.15f : -0.15f) * staffSpace, reach (layout) + direction * 0.4f * staffSpace);
+            return juce::Point<float> (layout.centreX + (first ? 0.15f : -0.15f) * staffSpace, reach (layout) + direction * 0.4f * staffSpace);
         }
 
+        // Or where it would be, if it's not there: past the staff, and past the note nearest
+        // that end, so it doesn't cross it
         const auto measure = first ? slur.measure : juce::jmin (lastMeasure, (int) measureLayouts.size() - 1);
         const auto beat = first ? slur.beat : lastBeat;
-        return juce::Point<float> (getOnsetX (measure, beat), getY (slur.staff, above ? topLine + 1 : -1));
+        auto y = getY (slur.staff, above ? topLine + 1 : -1);
+
+        if (! layouts.empty())
+        {
+            const auto nearest = reach (first ? layouts.front() : layouts.back()) + direction * 0.4f * staffSpace;
+            y = above ? juce::jmin (y, nearest) : juce::jmax (y, nearest);
+        }
+
+        return juce::Point<float> (getOnsetX (measure, beat), y);
     };
 
     SlurShape shape { lastAt (true), lastAt (false), 0.0f, above };
@@ -4659,18 +4716,38 @@ std::optional<StaffView::SlurShape> StaffView::getSlurShape (const SlurMark& slu
 
     // Bowed out a little more the longer it is, and enough to clear the notes between, with a
     // little room: the curve's this far out at a fraction t of the way along, three times the
-    // bow times t times 1 - t.
-    auto bow = juce::jlimit (0.8f * staffSpace, 2.0f * staffSpace, 0.1f * length) / 0.75f;
+    // bow times t times 1 - t. The notes it starts and ends on are its ends; any others under
+    // it, even ones at its ends where it doesn't start or end on a note, are cleared.
+    const auto minimumBow = juce::jlimit (0.8f * staffSpace, 2.0f * staffSpace, 0.1f * length) / 0.75f;
+    const auto maximumBow = 6.0f * staffSpace;
+    std::vector<std::pair<float, float>> clearances;      // for each note under it: t, and how far past the line between the ends it reaches
 
-    for (size_t i = 1; i + 1 < layouts.size(); ++i)
+    for (size_t i = 0; i < layouts.size(); ++i)
     {
+        if ((i == 0 && startsOnNote) || (i + 1 == layouts.size() && stopsOnNote))
+            continue;
+
         const auto t = juce::jlimit (0.08f, 0.92f, (layouts[i].centreX - shape.start.x) / length);
         const auto lineY = shape.start.y + (shape.end.y - shape.start.y) * t;
-        const auto needed = (reach (layouts[i]) + direction * 0.5f * staffSpace - lineY) * direction;
-        bow = juce::jmax (bow, needed / (3.0f * t * (1.0f - t)));
+        clearances.push_back ({ t, (reach (layouts[i]) + direction * 0.5f * staffSpace - lineY) * direction });
     }
 
-    shape.bow = juce::jmin (bow, 6.0f * staffSpace);
+    auto bow = minimumBow;
+
+    for (const auto& [t, needed] : clearances)
+        bow = juce::jmax (bow, needed / (3.0f * t * (1.0f - t)));
+
+    shape.bow = juce::jmin (bow, maximumBow);
+
+    // Where even the most a slur bows out wouldn't clear a note, both ends move out with it, so
+    // it never crosses the notes.
+    auto shift = 0.0f;
+
+    for (const auto& [t, needed] : clearances)
+        shift = juce::jmax (shift, needed - 3.0f * shape.bow * t * (1.0f - t));
+
+    shape.start.y += direction * shift;
+    shape.end.y += direction * shift;
     return shape;
 }
 

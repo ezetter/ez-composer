@@ -941,6 +941,11 @@ private:
     /** Where a fermata's drawn, or would be, over or under what starts at a beat. */
     juce::Rectangle<float> getFermataBounds (const FermataPoint&) const;
 
+    /** How far, in staff spaces, what starts at a fermata's beat reaches past its staff's outer
+        line, the fermata's way: its notes, the stems going that way, and the marks on them.
+    */
+    float getFermataReach (const FermataPoint&) const;
+
     /** The fermata drawn at a point, if there is one. */
     std::optional<FermataPoint> findFermataAt (juce::Point<float>) const;
 
