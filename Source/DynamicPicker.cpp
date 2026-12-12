@@ -45,9 +45,9 @@ namespace
                        ? juce::String ("rit. (ritardando): slowing down steadily, by a quarter each measure, until an a tempo or a repeat sign. Click a beat on the staves to mark it, or click one to remove it.")
                        : juce::String ("a tempo: back to the tempo set, after a rit. Click a beat on the staves to mark it, or click one to remove it.");
 
-        if (const auto* timeSignature = std::get_if<music::TimeSignature> (&marking))
-            return juce::String ((int) *timeSignature) + "/4: " + juce::String ((int) *timeSignature)
-                   + " quarter-note beats a measure, from the measure clicked to the next change, in every instrument. Click a measure to change to it there, or click a change to take it out.";
+        if (std::holds_alternative<music::TimeSignature> (marking))
+            return "Change of time signature: choose 2/4, 3/4 or 4/4, then click a measure to change to it there, in every instrument, until the next change. "
+                   "Click a change to take it out.";
 
         if (std::holds_alternative<music::Fermata> (marking))
             return "Fermata: the note or rest under it is held half as long again, every instrument waiting for it. Click a note or rest to mark it, or click one to remove it.";
@@ -81,16 +81,22 @@ DynamicPicker::DynamicPicker()
                          : i == numDynamics + 7 ? music::Marking (music::Fermata::fermata)
                          : i == numDynamics + 8 ? music::Marking (music::Tempo::ritardando)
                          : i == numDynamics + 9 ? music::Marking (music::Tempo::aTempo)
-                         : i == numDynamics + 10 ? music::Marking (music::TimeSignature::twoFour)
-                         : i == numDynamics + 11 ? music::Marking (music::TimeSignature::threeFour)
-                                                 : music::Marking (music::TimeSignature::fourFour);
+                                                : music::Marking (music::TimeSignature::fourFour);
         auto& button = buttons[i];
         button = std::make_unique<MarkingButton> (glyphs, shown);
         button->setTooltip (describe (shown));
         button->setWantsKeyboardFocus (false);
-        button->onClick = [this, shown]
+        button->onClick = [this, b = button.get()]
         {
-            setChoice (choice == shown ? std::nullopt : std::optional (shown));
+            // The time signature asks which first, unless it's chosen, when a click lets it go.
+            if (std::holds_alternative<music::TimeSignature> (b->marking) && choice != b->marking)
+            {
+                b->setToggleState (false, juce::dontSendNotification);
+                chooseTimeSignature (*b);
+                return;
+            }
+
+            setChoice (choice == b->marking ? std::nullopt : std::optional (b->marking));
 
             if (onChange != nullptr)
                 onChange (choice);
@@ -106,14 +112,84 @@ void DynamicPicker::setChoice (std::optional<music::Marking> newChoice)
     choice = newChoice;
 
     for (auto& button : buttons)
+    {
+        // The time signature button shows the one chosen.
+        if (newChoice.has_value() && std::holds_alternative<music::TimeSignature> (*newChoice) && std::holds_alternative<music::TimeSignature> (button->marking))
+        {
+            button->marking = *newChoice;
+            button->repaint();
+        }
+
         button->setToggleState (button->marking == choice, juce::dontSendNotification);
+    }
+}
+
+void DynamicPicker::chooseTimeSignature (MarkingButton& button)
+{
+    /** The box's three buttons, under a heading, the one shown on the button highlighted */
+    struct Chooser final : public juce::Component
+    {
+        Chooser (DynamicPicker& pickerToUse, music::TimeSignature current)
+            : picker (pickerToUse)
+        {
+            heading.setText ("Change the time signature to", juce::dontSendNotification);
+            heading.setFont (juce::FontOptions (13.0f));
+            heading.setJustificationType (juce::Justification::centred);
+            addAndMakeVisible (heading);
+
+            for (auto timeSignature : { music::TimeSignature::twoFour, music::TimeSignature::threeFour, music::TimeSignature::fourFour })
+            {
+                auto* option = options.add (std::make_unique<MarkingButton> (picker.glyphs, timeSignature));
+                option->setTooltip (juce::String ((int) timeSignature) + "/4: " + juce::String ((int) timeSignature) + " quarter-note beats a measure");
+                option->setToggleState (timeSignature == current, juce::dontSendNotification);
+                option->setWantsKeyboardFocus (false);
+                option->onClick = [this, timeSignature]
+                {
+                    auto& owner = picker;
+
+                    if (auto* box = findParentComponentOfClass<juce::CallOutBox>())
+                        box->dismiss();
+
+                    owner.setChoice (music::Marking (timeSignature));
+
+                    if (owner.onChange != nullptr)
+                        owner.onChange (owner.choice);
+                };
+                addAndMakeVisible (option);
+            }
+
+            setSize (3 * buttonWidth + 2 * gap + 24, 24 + buttonHeight + 14);
+        }
+
+        void resized() override
+        {
+            auto bounds = getLocalBounds().reduced (6);
+            heading.setBounds (bounds.removeFromTop (20));
+            bounds.removeFromTop (4);
+            auto x = (getWidth() - (3 * buttonWidth + 2 * gap)) / 2;
+
+            for (auto* option : options)
+            {
+                option->setBounds (x, bounds.getY(), buttonWidth, buttonHeight);
+                x += buttonWidth + gap;
+            }
+        }
+
+        DynamicPicker& picker;
+        juce::Label heading;
+        juce::OwnedArray<MarkingButton> options;
+    };
+
+    auto chooser = std::make_unique<Chooser> (*this, std::get<music::TimeSignature> (button.marking));
+    auto* parent = getTopLevelComponent();
+    juce::CallOutBox::launchAsynchronously (std::move (chooser), parent->getLocalArea (&button, button.getLocalBounds()), parent);
 }
 
 DynamicPicker::Group DynamicPicker::getGroup (const music::Marking& marking)
 {
     return std::holds_alternative<music::Repeat> (marking)                                                   ? Group::flow
-         : std::holds_alternative<music::Tempo> (marking) || std::holds_alternative<music::Fermata> (marking) ? Group::tempo
-         : std::holds_alternative<music::TimeSignature> (marking)                                            ? Group::timeSignature
+         : std::holds_alternative<music::Tempo> (marking) || std::holds_alternative<music::Fermata> (marking)
+               || std::holds_alternative<music::TimeSignature> (marking)                                     ? Group::tempo
          : std::holds_alternative<music::Pedal> (marking)                                                    ? Group::pedal
                                                                                                              : Group::dynamics;
 }
@@ -132,13 +208,13 @@ void DynamicPicker::showGroup (Group group)
 juce::Rectangle<int> DynamicPicker::getIdealBounds() const
 {
     // The dynamics have the hairpins a little apart after them, and the slur a little apart after
-    // those, and the fermata has the tempo marks a little apart after it.
+    // those, and the fermata has the tempo marks a little apart after it, and the time signature after those.
     auto count = 0;
 
     for (const auto& button : buttons)
         count += getGroup (button->marking) == shownGroup ? 1 : 0;
 
-    return { count * buttonWidth + juce::jmax (0, count - 1) * gap + (shownGroup == Group::dynamics ? 2 * groupGap : shownGroup == Group::tempo ? groupGap : 0), buttonHeight };
+    return { count * buttonWidth + juce::jmax (0, count - 1) * gap + (shownGroup == Group::dynamics ? 2 * groupGap : shownGroup == Group::tempo ? 2 * groupGap : 0), buttonHeight };
 }
 
 void DynamicPicker::resized()
@@ -152,7 +228,8 @@ void DynamicPicker::resized()
 
         if ((std::holds_alternative<music::Hairpin> (button->marking) && std::get<music::Hairpin> (button->marking) == music::Hairpin::crescendo)
             || std::holds_alternative<music::Slur> (button->marking)
-            || (std::holds_alternative<music::Tempo> (button->marking) && std::get<music::Tempo> (button->marking) == music::Tempo::ritardando))
+            || (std::holds_alternative<music::Tempo> (button->marking) && std::get<music::Tempo> (button->marking) == music::Tempo::ritardando)
+            || std::holds_alternative<music::TimeSignature> (button->marking))
             x += groupGap;
 
         button->setBounds (x, 0, buttonWidth, buttonHeight);
