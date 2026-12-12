@@ -4395,10 +4395,22 @@ void StaffView::drawPedals (juce::Graphics& g) const
 
     const auto pedals = score.getPedals (part);
 
+    // On a line of the page, only the ones on it, rather than squeezed to nothing at its edges.
+    // One carried on from the line before has no tick where the line starts, as it didn't go
+    // down there, and one carried on into the next none where it ends.
+    const auto shown = getShownMeasures();
+    const auto lineStart = (double) score.getMeasureStart (shown.getStart()), lineEnd = (double) score.getMeasureStart (shown.getEnd());
+
     for (size_t i = 0; i < pedals.size(); ++i)
     {
-        g.setColour (erasing && hoverErasable.pedal == pedals[i] ? removalColour : inkColour);
-        draw (getPedalSpan (pedals, i), pedals[i].lifted, true);
+        const auto& pedal = pedals[i];
+        const auto onLine = pageLine.has_value();
+
+        if (onLine && (pedal.end <= lineStart || pedal.start >= lineEnd))
+            continue;
+
+        g.setColour (erasing && hoverErasable.pedal == pedal ? removalColour : inkColour);
+        draw (getPedalSpan (pedals, i), pedal.lifted && ! (onLine && pedal.end > lineEnd), ! (onLine && pedal.start < lineStart));
     }
 
     // Over where one comes up, a click would take that out, so it's red.
@@ -4888,10 +4900,18 @@ std::optional<SlurMark> StaffView::findSlurAt (juce::Point<float> point) const
 
 void StaffView::drawHairpins (juce::Graphics& g) const
 {
+    // On a line of the page, only the ones on it, rather than squeezed to nothing at its edges
+    const auto shown = getShownMeasures();
+    const auto lineStart = (double) score.getMeasureStart (shown.getStart()), lineEnd = (double) score.getMeasureStart (shown.getEnd());
+
     for (const auto& hairpin : score.getHairpins (part))
     {
         // One being stretched is drawn where the drag has got to instead.
         if (hairpinDrag.has_value() && hairpinDrag->stretching == hairpin)
+            continue;
+
+        if (const auto start = toScoreBeats (hairpin.measure, hairpin.beat);
+            pageLine.has_value() && (start + hairpin.length <= lineStart || start >= lineEnd))
             continue;
 
         // Under the mouse, a click will take it out, or a drag stretch it, so it's highlighted.
