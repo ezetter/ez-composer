@@ -57,6 +57,8 @@ namespace
     constexpr float repeatDotSeparation = 0.45f;       // between the dots and the thin line
     constexpr float repeatSignWidth = thickBarlineThickness + thinThickBarlineSeparation + thinBarlineThickness
                                     + repeatDotSeparation + 2.0f * repeatDotRadius + 0.5f;     // and room after it
+    constexpr float timeSignatureChangeWidth = 3.0f;   // a change of time signature at the start of a measure, before any start repeat
+    constexpr float timeSignatureChangeInset = 0.7f;   // from the barline to the time signature's left
     constexpr float legerLineThickness = 0.16f;
     constexpr float legerLineExtension = 0.4f;
     constexpr float stemThickness = 0.12f;
@@ -558,7 +560,6 @@ std::vector<Note> StaffView::planScale (const Note& start, juce::Random* randomT
 {
     const auto& settings = *scalePlacement;
     const auto keyAlterations = music::getKeyAlterations (score.getKey());
-    const auto slotsPerMeasure = score.getBeatsPerMeasure() * Score::slotsPerBeat;
 
     // Random notes come from the staff and a little either side of it, any of them any time.
     const auto lowest = getBottomLineStep (start.staff) - 2;
@@ -578,6 +579,7 @@ std::vector<Note> StaffView::planScale (const Note& start, juce::Random* randomT
             step = lowest + randomToUse->nextInt (highest - lowest + 1);
 
         // The scale's notes are the key signature's.
+        const auto slotsPerMeasure = score.getSlotsPerMeasure (measure);
         const auto length = Score::fitNoteLength (settings.length, slotsPerMeasure - slot);
         notes.push_back ({ start.staff, measure, (double) slot / Score::slotsPerBeat, { step, keyAlterations[(size_t) music::mod (step, 7)] },
                            part, (double) length / Score::slotsPerBeat, start.staccato, start.voice });
@@ -642,7 +644,7 @@ void StaffView::setRhythmPlacement (std::optional<RhythmPlacement> placement)
 RhythmPlan StaffView::planRhythmInVoice (const Note& start) const
 {
     // In the voice of the note it starts from
-    auto plan = planRhythm (rhythmPlacement->rhythm, rhythmPlacement->times, start, score.getBeatsPerMeasure());
+    auto plan = planRhythm (rhythmPlacement->rhythm, rhythmPlacement->times, start, score);
 
     for (auto& placed : plan.notes)
         placed.note.voice = start.voice;
@@ -803,7 +805,7 @@ void StaffView::pushSelection (const StaffView& mouseView, float x)
 
         const auto start = x - selectionHold;
         const auto selectionX = layouts[(size_t) first].x;
-        const auto emptyWidth = getMeasureWidth (score.getBeatsPerMeasure(), 1, measurePadding * staffSpace, 0.0f);
+        const auto emptyWidth = getMeasureWidth (score.getBeatsPerMeasure (first), 1, measurePadding * staffSpace, 0.0f);
         auto change = 0;
 
         if (last == score.getNumMeasures() - 1 && start - selectionX > emptyWidth / 2.0f)
@@ -996,7 +998,7 @@ std::vector<std::pair<WrittenItem, juce::Point<float>>> StaffView::getItemPoints
                 // where it's drawn
                 if (event.isRest())
                 {
-                    const auto length = event.writtenRest ? 0.0 : event.centred ? (double) score.getBeatsPerMeasure() : getBeats (event.duration);
+                    const auto length = event.writtenRest ? 0.0 : event.centred ? (double) score.getBeatsPerMeasure (measure) : getBeats (event.duration);
                     points.push_back ({ { WrittenItem::Kind::rest, staff, measure, event.onset, {}, length, itemVoice },
                                         { getEventX (measure, event), getY (staff, middleLine + getRestOffset (measure, staff, content, event)) } });
                     continue;
@@ -1135,8 +1137,7 @@ std::optional<std::pair<int, int>> StaffView::getItemMoveAt (juce::Point<float> 
 
     // Its start goes to the beat clicked, and its first note, the lowest of the first if
     // they start together, to the line or space clicked. Without notes, it keeps its pitch.
-    const auto slotsPerMeasure = score.getBeatsPerMeasure() * Score::slotsPerBeat;
-    const auto slots = spot->measure * slotsPerMeasure + (int) std::lround (spot->beat * Score::slotsPerBeat) - passage.origin;
+    const auto slots = score.getMeasureStartSlot (spot->measure) + (int) std::lround (spot->beat * Score::slotsPerBeat) - passage.origin;
     std::optional<std::pair<int, int>> first;   // its start and line or space
 
     for (const auto& note : passage.notes)
@@ -1155,8 +1156,7 @@ void StaffView::drawPasteHint (juce::Graphics& g) const
     if (! pastePassage.has_value() || ! pasteHover.has_value())
         return;
 
-    const auto slotsPerMeasure = score.getBeatsPerMeasure() * Score::slotsPerBeat;
-    drawPassageHint (g, *pastePassage, pasteHover->first * slotsPerMeasure + (int) std::lround (pasteHover->second * Score::slotsPerBeat));
+    drawPassageHint (g, *pastePassage, score.getMeasureStartSlot (pasteHover->first) + (int) std::lround (pasteHover->second * Score::slotsPerBeat));
 }
 
 void StaffView::drawItemMoveHint (juce::Graphics& g) const
@@ -1188,12 +1188,11 @@ void StaffView::drawItemMoveHint (juce::Graphics& g) const
 
 void StaffView::drawPassageHint (juce::Graphics& g, const Passage& passage, int start) const
 {
-    const auto slotsPerMeasure = score.getBeatsPerMeasure() * Score::slotsPerBeat;
     const auto shown = getShownMeasures();
     const auto locate = [&] (int at) -> std::optional<std::pair<int, double>>
     {
-        if (const auto measure = at / slotsPerMeasure; shown.contains (measure) && measure < score.getNumMeasures())
-            return std::pair { measure, (double) (at % slotsPerMeasure) / Score::slotsPerBeat };
+        if (const auto [measure, slot] = score.findMeasureSlot (at); shown.contains (measure) && measure < score.getNumMeasures())
+            return std::pair { measure, (double) slot / Score::slotsPerBeat };
 
         return {};
     };
@@ -1231,7 +1230,7 @@ void StaffView::drawPassageHint (juce::Graphics& g, const Passage& passage, int 
     for (const auto& rest : passage.rests)
         if (const auto at = locate (start + rest.start))
         {
-            const auto duration = getDurationForBeats ((double) Score::fitNoteLength (rest.length, slotsPerMeasure - (start + rest.start) % slotsPerMeasure)
+            const auto duration = getDurationForBeats ((double) Score::fitNoteLength (rest.length, score.getSlotsPerMeasure (at->first) - (int) std::lround (at->second * Score::slotsPerBeat))
                                                        / Score::slotsPerBeat);
             const auto isLong = duration == Duration::whole || duration == Duration::half || duration == Duration::dottedHalf;
             const auto offset = rest.voice > 0 ? (isLong ? -4 : -2) : hasSecondVoice[(size_t) rest.staff] ? 2 : 0;
@@ -1500,7 +1499,6 @@ std::optional<Note> StaffView::getMoveTarget (const Note& note, juce::Point<floa
 
 std::vector<Note> StaffView::getTiedNotes (const Note& note) const
 {
-    const auto slotsPerMeasure = score.getBeatsPerMeasure() * Score::slotsPerBeat;
     const auto noteAt = [&] (int measure, double beat) -> std::optional<Note>
     {
         const auto& pitches = score.getNotes (part, note.staff, measure, beat, note.voice);
@@ -1510,7 +1508,7 @@ std::vector<Note> StaffView::getTiedNotes (const Note& note) const
 
         const auto slot = (int) std::lround (beat * Score::slotsPerBeat);
         const auto length = Score::fitNoteLength ((int) std::lround (score.getNoteLength (part, note.staff, measure, beat, note.voice) * Score::slotsPerBeat),
-                                                  slotsPerMeasure - slot);
+                                                  score.getSlotsPerMeasure (measure) - slot);
         return Note { note.staff, measure, beat, note.pitch, part, (double) length / Score::slotsPerBeat,
                       score.isStaccato (part, note.staff, measure, beat, note.voice), note.voice };
     };
@@ -1531,7 +1529,7 @@ std::vector<Note> StaffView::getTiedNotes (const Note& note) const
 
         for (auto measure = front.measure; measure >= juce::jmax (0, front.measure - 1) && ! found; --measure)
         {
-            for (int slot = 0; slot < (measure == front.measure ? frontSlot : slotsPerMeasure) && ! found; ++slot)
+            for (int slot = 0; slot < (measure == front.measure ? frontSlot : score.getSlotsPerMeasure (measure)) && ! found; ++slot)
             {
                 const auto beat = (double) slot / Score::slotsPerBeat;
 
@@ -1571,14 +1569,14 @@ std::vector<Note> StaffView::planMove (const Note& dragged, juce::Point<float> p
     if (! target.has_value() || chain.empty())
         return {};
 
-    const auto slotsPerMeasure = score.getBeatsPerMeasure() * Score::slotsPerBeat;
-    const auto scoreSlots = score.getNumMeasures() * slotsPerMeasure;
-    const auto toSlots = [&] (int measure, double beat) { return measure * slotsPerMeasure + (int) std::lround (beat * Score::slotsPerBeat); };
+    const auto scoreSlots = score.getMeasureStartSlot (score.getNumMeasures());
+    const auto toSlots = [&] (int measure, double beat) { return score.getMeasureStartSlot (measure) + (int) std::lround (beat * Score::slotsPerBeat); };
     const auto toLength = [] (const Note& note) { return (int) std::lround (note.length * Score::slotsPerBeat); };
     const auto shift = toSlots (target->measure, target->beat) - toSlots (dragged.measure, dragged.beat);
     const auto noteAt = [&] (int at, int length, bool isStaccato)
     {
-        return Note { target->staff, at / slotsPerMeasure, (double) (at % slotsPerMeasure) / Score::slotsPerBeat,
+        const auto [measure, slot] = score.findMeasureSlot (at);
+        return Note { target->staff, measure, (double) slot / Score::slotsPerBeat,
                       target->pitch, part, (double) length / Score::slotsPerBeat, isStaccato, target->voice };
     };
 
@@ -1590,7 +1588,7 @@ std::vector<Note> StaffView::planMove (const Note& dragged, juce::Point<float> p
     {
         const auto at = toSlots (note.measure, note.beat) + shift;
 
-        if (at < 0 || at >= scoreSlots || at % slotsPerMeasure + toLength (note) > slotsPerMeasure)
+        if (at < 0 || at >= scoreSlots || score.findMeasureSlot (at).second + toLength (note) > score.getSlotsPerMeasure (score.findMeasureSlot (at).first))
         {
             moved.clear();
             break;
@@ -1615,7 +1613,7 @@ std::vector<Note> StaffView::planMove (const Note& dragged, juce::Point<float> p
 
         for (const auto end = juce::jmin (at + total, scoreSlots); at < end;)
         {
-            const auto barline = (at / slotsPerMeasure + 1) * slotsPerMeasure;
+            const auto barline = score.getMeasureStartSlot (score.findMeasureSlot (at).first + 1);
             const auto length = Score::fitNoteLength (end - at, barline - at);
             moved.push_back (noteAt (at, length, false));
             at += length;
@@ -1770,6 +1768,11 @@ namespace
     }
 }
 
+float StaffView::getTimeSignatureRoom (const Score& score, int measure)
+{
+    return score.getTimeSignatureChange (measure).has_value() ? timeSignatureChangeWidth * staffSpace : 0.0f;
+}
+
 float StaffView::getLineMargins (const Score& score, bool timeSignature)
 {
     return (getFirstMeasureLeft (score.getKey(), timeSignature) + rightMargin) * staffSpace;
@@ -1811,11 +1814,11 @@ StaffView::MeasureSpacing StaffView::getMeasureSpacing (const Score& score, int 
 
     spacing.beatWidth = getBeatWidth (notesPerBeat) * staffSpace;
 
-    // Repeat signs take room at the start or end.
-    const auto startRoom = score.hasRepeatStart (measure) ? repeatSignWidth * staffSpace : 0.0f;
+    // A change of time signature and repeat signs take room at the start or end.
+    const auto startRoom = getTimeSignatureRoom (score, measure) + (score.hasRepeatStart (measure) ? repeatSignWidth * staffSpace : 0.0f);
     const auto endRoom = score.hasRepeatEnd (measure) ? repeatSignWidth * staffSpace : 0.0f;
     spacing.padding += startRoom;
-    spacing.width = getMeasureWidth (score.getBeatsPerMeasure(), notesPerBeat, spacing.padding, startRoom) + endRoom;
+    spacing.width = getMeasureWidth (score.getBeatsPerMeasure (measure), notesPerBeat, spacing.padding, startRoom) + endRoom;
     return spacing;
 }
 
@@ -1839,9 +1842,10 @@ void StaffView::updateLayout()
         // without their music. The ones either side have theirs, for ties to and from them.
         if (pageLine.has_value() && (measure < pageLine->firstMeasure - 1 || measure > pageLine->firstMeasure + pageLine->numMeasures))
         {
-            layout.padding = measurePadding * staffSpace;
+            const auto startRoom = getTimeSignatureRoom (score, measure);
+            layout.padding = measurePadding * staffSpace + startRoom;
             layout.beatWidth = getBeatWidth (1) * staffSpace;
-            layout.width = getMeasureWidth (score.getBeatsPerMeasure(), 1, layout.padding, 0.0f);
+            layout.width = getMeasureWidth (score.getBeatsPerMeasure (measure), 1, layout.padding, startRoom);
             layout.x = x;
             x += layout.width;
             measureLayouts.push_back (std::move (layout));
@@ -1955,13 +1959,13 @@ void StaffView::layOutLine()
 
     if (pageLine->full && room > natural)
     {
-        const auto extraPerBeat = (room - natural) / (float) (shown.getLength() * score.getBeatsPerMeasure());
+        const auto extraPerBeat = (room - natural) / (float) (score.getMeasureStart (shown.getEnd()) - score.getMeasureStart (shown.getStart()));
 
         for (auto measure = shown.getStart(); measure < shown.getEnd(); ++measure)
         {
             auto& layout = measureLayouts[(size_t) measure];
             layout.beatWidth += extraPerBeat;
-            layout.width += extraPerBeat * (float) score.getBeatsPerMeasure();
+            layout.width += extraPerBeat * (float) score.getBeatsPerMeasure (measure);
         }
     }
 
@@ -2329,14 +2333,15 @@ bool StaffView::hasNoteStartingAt (int measure, double beat) const
 
 double StaffView::getHairpinEndAt (float x) const
 {
-    const auto beats = score.getBeatsPerMeasure();
     const auto measure = findMeasure (x);
 
     if (measure < 0)
     {
         const auto shown = getShownMeasures();
-        return x < measureLayouts[(size_t) shown.getStart()].x ? (double) (shown.getStart() * beats) : (double) (shown.getEnd() * beats);
+        return x < measureLayouts[(size_t) shown.getStart()].x ? (double) score.getMeasureStart (shown.getStart()) : (double) score.getMeasureStart (shown.getEnd());
     }
+
+    const auto beats = score.getBeatsPerMeasure (measure);
 
     // The nearest beat, counting the barline after the last, or 64th note with a note starting there
     const auto& layout = measureLayouts[(size_t) measure];
@@ -2352,14 +2357,13 @@ double StaffView::getHairpinEndAt (float x) const
 
 double StaffView::toScoreBeats (int measure, double beat) const
 {
-    return measure * score.getBeatsPerMeasure() + beat;
+    return score.getMeasureStart (measure) + beat;
 }
 
 std::pair<int, double> StaffView::fromScoreBeats (double beats) const
 {
-    const auto beatsPerMeasure = score.getBeatsPerMeasure();
-    const auto measure = juce::jmin ((int) std::floor (beats / beatsPerMeasure), score.getNumMeasures());
-    return { measure, beats - measure * beatsPerMeasure };
+    const auto measure = juce::jmin (score.findMeasure (beats).first, score.getNumMeasures());
+    return { measure, beats - score.getMeasureStart (measure) };
 }
 
 std::optional<std::pair<HairpinMark, bool>> StaffView::findHairpinAt (juce::Point<float> point) const
@@ -2393,7 +2397,7 @@ int StaffView::getSlotAt (int measure, float x, int grid, const std::function<bo
 {
     const auto& layout = measureLayouts[(size_t) measure];
     const auto slotWidth = layout.beatWidth / (float) Score::slotsPerBeat;
-    const auto slots = score.getBeatsPerMeasure() * Score::slotsPerBeat;
+    const auto slots = score.getSlotsPerMeasure (measure);
     const auto inSlots = (x - layout.x - layout.padding) / slotWidth;
 
     // The nearest 64th note, if notes start there
@@ -2440,8 +2444,8 @@ juce::Rectangle<int> StaffView::getPlaybackArea() const
         return juce::Rectangle<float> (getScoreBeatsX (*stepMarker) - width / 2.0f, 0.0f, width, (float) getHeight()).getSmallestIntegerContainer();
     }
 
-    const auto beats = score.getBeatsPerMeasure();
-    return getBeatArea (*playingBeat / beats, *playingBeat % beats);
+    const auto [measure, beat] = score.findMeasure (*playingBeat);
+    return getBeatArea (measure, beat);
 }
 
 //==============================================================================
@@ -2579,6 +2583,15 @@ void StaffView::paint (juce::Graphics& g)
         g.setColour (inkColour);
     }
 
+    // A time signature, faintly, where a click would change to it, if it isn't in force there already
+    if (const auto beats = getChosenTimeSignature(); beats.has_value() && hoverRepeat.has_value() && ! hoverHintHidden
+        && *hoverRepeat < score.getNumMeasures() && score.getBeatsPerMeasure (*hoverRepeat) != *beats)
+    {
+        g.setColour (hoverColour);
+        drawTimeSignatureChange (g, *hoverRepeat, *beats);
+        g.setColour (inkColour);
+    }
+
     // And a first ending, with the end repeat it'd add if there isn't one
     if (getChosenRepeat() == music::Repeat::endings && hoverRepeat.has_value() && ! hoverHintHidden && score.getEnding (*hoverRepeat) == 0)
     {
@@ -2669,7 +2682,7 @@ void StaffView::drawTempoMarks (juce::Graphics& g) const
     {
         const auto [measure, beat] = *hoverMarkPoint;
 
-        if (measure < score.getNumMeasures() && beat < score.getBeatsPerMeasure() && score.getTempoMark (measure, *chosen) != beat)
+        if (measure < score.getNumMeasures() && beat < score.getBeatsPerMeasure (measure) && score.getTempoMark (measure, *chosen) != beat)
         {
             g.setColour (hoverColour);
             draw (measure, beat, *chosen);
@@ -2760,7 +2773,7 @@ void StaffView::drawFermatas (juce::Graphics& g) const
     {
         for (auto staff : { Staff::treble, Staff::bass })
         {
-            for (int slot = 0; slot < score.getBeatsPerMeasure() * Score::slotsPerBeat; ++slot)
+            for (int slot = 0; slot < score.getSlotsPerMeasure (measure); ++slot)
             {
                 const FermataPoint point { staff, measure, (double) slot / Score::slotsPerBeat };
 
@@ -2791,7 +2804,7 @@ std::optional<StaffView::FermataPoint> StaffView::findFermataAt (juce::Point<flo
 
     for (auto m = juce::jmax (getShownMeasures().getStart(), measure - 1); measure >= 0 && m <= measure + 1 && m < getShownMeasures().getEnd(); ++m)
         for (auto staff : { Staff::treble, Staff::bass })
-            for (int slot = 0; slot < score.getBeatsPerMeasure() * Score::slotsPerBeat; ++slot)
+            for (int slot = 0; slot < score.getSlotsPerMeasure (m); ++slot)
                 if (const FermataPoint at { staff, m, (double) slot / Score::slotsPerBeat }; score.hasFermata (part, staff, m, at.beat)
                     && getFermataBounds (at).expanded (0.3f * staffSpace).contains (point))
                     return at;
@@ -2819,7 +2832,7 @@ std::optional<StaffView::FermataPoint> StaffView::getFermataPointAt (juce::Point
     {
         for (const auto& event : content->events)
         {
-            if (event.onset >= score.getBeatsPerMeasure())
+            if (event.onset >= score.getBeatsPerMeasure (measure))
                 continue;
 
             if (const auto distance = std::abs (getOnsetX (measure, event.onset) - point.x); distance < nearestDistance)
@@ -2924,7 +2937,7 @@ void StaffView::drawHeader (juce::Graphics& g) const
         if (pageLine.has_value() && ! pageLine->timeSignature)
             break;
 
-        glyphs.draw (g, (juce::juce_wchar) (Smufl::timeSig0 + score.getBeatsPerMeasure()), { timeSignatureLeft * staffSpace, getY (staff, 6) });
+        glyphs.draw (g, (juce::juce_wchar) (Smufl::timeSig0 + score.getOpeningBeatsPerMeasure()), { timeSignatureLeft * staffSpace, getY (staff, 6) });
         glyphs.draw (g, (juce::juce_wchar) (Smufl::timeSig0 + 4), { timeSignatureLeft * staffSpace, getY (staff, 2) });
     }
 }
@@ -2937,6 +2950,16 @@ void StaffView::drawMeasure (juce::Graphics& g, int measure) const
     const auto right = layout.x + layout.width;
 
     g.setColour (inkColour);
+
+    // A change of time signature, red under the eraser or where a click would take it out
+    if (const auto beats = score.getTimeSignatureChange (measure))
+    {
+        const auto underEraser = erasing && hoverErasable.timeSignature == measure;
+        const auto clickWouldTakeOut = getChosenTimeSignature() == beats && hoverRepeat == measure && ! hoverHintHidden;
+        g.setColour (underEraser || clickWouldTakeOut ? removalColour : inkColour);
+        drawTimeSignatureChange (g, measure, *beats);
+        g.setColour (inkColour);
+    }
 
     // Repeat signs, red under the eraser or where a click would take them out
     for (auto type : { music::Repeat::start, music::Repeat::end })
@@ -3092,7 +3115,7 @@ int StaffView::getRestOffset (const MeasureContent& measureContent, Staff staff,
     const auto below = duration == Duration::whole ? -1 : duration == Duration::half || duration == Duration::dottedHalf ? 0 : -reach;
     const auto above = duration == Duration::whole ? 0 : duration == Duration::half || duration == Duration::dottedHalf ? 1 : reach;
     const auto base = duration == Duration::whole ? middleLine + 2 : middleLine;
-    const auto end = rest.onset + (rest.centred ? (double) score.getBeatsPerMeasure() : getBeats (duration));
+    const auto end = rest.onset + (rest.centred ? (double) Score::maxBeatsPerMeasure : getBeats (duration));      // a whole measure's, however long
 
     for (const auto* other : measureContent.getVoices (staff))
     {
@@ -3872,11 +3895,14 @@ void StaffView::drawRepeatSign (juce::Graphics& g, int measure, music::Repeat ty
 
     if (type == music::Repeat::start)
     {
-        // Going on from an end repeat, the two share the thick line, drawn with the end.
-        const auto left = layout.x;
-        const auto thinLeft = (measure > 0 && score.hasRepeatEnd (measure - 1)) ? left + separation : left + thick + separation;
+        // Going on from an end repeat, the two share the thick line, drawn with the end, unless
+        // there's a change of time signature between them.
+        const auto timeSignatureRoom = getTimeSignatureRoom (score, measure);
+        const auto left = layout.x + timeSignatureRoom;
+        const auto shared = measure > 0 && score.hasRepeatEnd (measure - 1) && timeSignatureRoom <= 0.0f;
+        const auto thinLeft = shared ? left + separation : left + thick + separation;
 
-        if (! (measure > 0 && score.hasRepeatEnd (measure - 1)))
+        if (! shared)
             line (left, thick);
 
         line (thinLeft, thin);
@@ -3897,7 +3923,9 @@ juce::Range<float> StaffView::getRepeatSignSpan (int measure, music::Repeat type
     const auto& layout = measureLayouts[(size_t) measure];
     const auto width = (repeatSignWidth - 0.5f) * staffSpace;
 
-    return type == music::Repeat::start ? juce::Range<float> (layout.x, layout.x + width)
+    const auto startLeft = layout.x + getTimeSignatureRoom (score, measure);
+
+    return type == music::Repeat::start ? juce::Range<float> (startLeft, startLeft + width)
                                         : juce::Range<float> (layout.x + layout.width - width, layout.x + layout.width);
 }
 
@@ -3911,10 +3939,37 @@ std::optional<int> StaffView::getRepeatMeasureAt (juce::Point<float> point) cons
     return measure;
 }
 
+std::optional<int> StaffView::getChosenTimeSignature() const
+{
+    if (marking.has_value())
+        if (const auto* timeSignature = std::get_if<music::TimeSignature> (&*marking))
+            return (int) *timeSignature;
+
+    return {};
+}
+
+juce::Rectangle<float> StaffView::getTimeSignatureChangeBounds (int measure) const
+{
+    const auto left = measureLayouts[(size_t) measure].x + timeSignatureChangeInset * staffSpace;
+    const auto top = getStaffTop (Staff::treble), bottom = getStaffTop (Staff::bass) + staffHeight * staffSpace;
+    return juce::Rectangle<float>::leftTopRightBottom (left, top, left + (timeSignatureChangeWidth - 2.0f * timeSignatureChangeInset) * staffSpace, bottom);
+}
+
+void StaffView::drawTimeSignatureChange (juce::Graphics& g, int measure, int beats) const
+{
+    const auto left = measureLayouts[(size_t) measure].x + timeSignatureChangeInset * staffSpace;
+
+    for (auto staff : { Staff::treble, Staff::bass })
+    {
+        glyphs.draw (g, (juce::juce_wchar) (Smufl::timeSig0 + beats), { left, getY (staff, 6) });
+        glyphs.draw (g, (juce::juce_wchar) (Smufl::timeSig0 + 4), { left, getY (staff, 2) });
+    }
+}
+
 void StaffView::drawHoverNote (juce::Graphics& g) const
 {
     if (! hoverNote.has_value() || hoverHintHidden
-        || hoverNote->measure >= score.getNumMeasures() || hoverNote->beat >= score.getBeatsPerMeasure())
+        || hoverNote->measure >= score.getNumMeasures() || hoverNote->beat >= score.getBeatsPerMeasure (hoverNote->measure))
         return;
 
     // Over a note, the note itself is highlighted instead, unless the click would change its sharp
@@ -3933,7 +3988,7 @@ void StaffView::drawGhostNote (juce::Graphics& g, const Note& note) const
     // A tuplet's note is as long as its notes are written, which always fit.
     const auto noteSlots = (int) std::lround (note.length * Score::slotsPerBeat);
     const auto offGrid = std::abs (note.beat * Score::slotsPerBeat - std::round (note.beat * Score::slotsPerBeat)) > 1.0e-6;
-    const auto room = isPlacingTuplets() || offGrid ? noteSlots : (int) std::lround ((score.getBeatsPerMeasure() - note.beat) * Score::slotsPerBeat);
+    const auto room = isPlacingTuplets() || offGrid ? noteSlots : (int) std::lround ((score.getBeatsPerMeasure (note.measure) - note.beat) * Score::slotsPerBeat);
     const auto slots = Score::fitNoteLength (noteSlots, room);
     const auto duration = getDurationForBeats ((double) slots / Score::slotsPerBeat);
     const auto notehead = getNoteheadGlyph (duration);
@@ -4037,7 +4092,7 @@ void StaffView::clickRest (const RestSpot& spot)
     {
         const auto slot = (int) std::lround (spot.beat * Score::slotsPerBeat);
         const auto length = Score::fitNoteLength ((int) std::lround (spot.length * Score::slotsPerBeat),
-                                                  score.getBeatsPerMeasure() * Score::slotsPerBeat - slot);
+                                                  score.getSlotsPerMeasure (spot.measure) - slot);
         onPlaced (toScoreBeats (spot.measure, (double) (slot + length) / Score::slotsPerBeat));
     }
 
@@ -4059,7 +4114,7 @@ void StaffView::setHoverRest (std::optional<RestSpot> spot)
 void StaffView::drawHoverRest (juce::Graphics& g) const
 {
     if (! placingRests || ! hoverRest.has_value() || hoverHintHidden
-        || hoverRest->measure >= score.getNumMeasures() || hoverRest->beat >= score.getBeatsPerMeasure()
+        || hoverRest->measure >= score.getNumMeasures() || hoverRest->beat >= score.getBeatsPerMeasure (hoverRest->measure)
         || score.chordUsesStaff (part, hoverRest->measure, hoverRest->staff))
         return;
 
@@ -4069,7 +4124,7 @@ void StaffView::drawHoverRest (juce::Graphics& g) const
 
     // As long as it would be, fitted into what's left of the measure
     const auto slots = Score::fitNoteLength ((int) std::lround (hoverRest->length * Score::slotsPerBeat),
-                                             (int) std::lround ((score.getBeatsPerMeasure() - hoverRest->beat) * Score::slotsPerBeat));
+                                             (int) std::lround ((score.getBeatsPerMeasure (hoverRest->measure) - hoverRest->beat) * Score::slotsPerBeat));
     // Up or down, as its voice's rests go where the staff has two
     const auto duration = getDurationForBeats ((double) slots / Score::slotsPerBeat);
     const auto isLong = duration == Duration::whole || duration == Duration::half || duration == Duration::dottedHalf;
@@ -4134,7 +4189,7 @@ float StaffView::getScoreBeatsX (double beats) const
 
 int StaffView::getBeatAt (float x) const
 {
-    const auto beats = score.getNumMeasures() * score.getBeatsPerMeasure();
+    const auto beats = score.getTotalBeats();
     auto nearest = 0;
 
     for (int beat = 1; beat < beats; ++beat)
@@ -4260,7 +4315,7 @@ void StaffView::clickPedal (std::pair<int, double> point)
         }
         else
         {
-            held.end = (double) (score.getNumMeasures() * score.getBeatsPerMeasure());
+            held.end = (double) score.getTotalBeats();
             held.lifted = false;
         }
 
@@ -4387,18 +4442,17 @@ namespace
     constexpr double slurNoteTolerance = 0.5 / Score::slotsPerBeat;
 }
 
-std::optional<SlurMark> StaffView::SlurDrag::getSlur (int beatsPerMeasure) const
+std::optional<SlurMark> StaffView::SlurDrag::getSlur (const Score& slurScore) const
 {
-    const auto toSlots = [&] (const SlurMark& point) { return (int) std::lround ((point.measure * beatsPerMeasure + point.beat) * Score::slotsPerBeat); };
+    const auto toSlots = [&] (const SlurMark& point) { return slurScore.getMeasureStartSlot (point.measure) + (int) std::lround (point.beat * Score::slotsPerBeat); };
     const auto fromSlot = toSlots (from), toSlot = toSlots (to);
 
     if (fromSlot == toSlot || from.staff != to.staff || from.voice != to.voice)
         return {};
 
     const auto& first = fromSlot < toSlot ? from : to;
-    const auto slotsPerMeasure = beatsPerMeasure * Score::slotsPerBeat;
-    const auto start = juce::jmin (fromSlot, toSlot);
-    return SlurMark { first.staff, first.voice, start / slotsPerMeasure, (double) (start % slotsPerMeasure) / Score::slotsPerBeat,
+    const auto [measure, slot] = slurScore.findMeasureSlot (juce::jmin (fromSlot, toSlot));
+    return SlurMark { first.staff, first.voice, measure, (double) slot / Score::slotsPerBeat,
                       (double) std::abs (toSlot - fromSlot) / Score::slotsPerBeat };
 }
 
@@ -4406,9 +4460,7 @@ std::vector<std::pair<int, const StaffEvent*>> StaffView::getSlurNotes (const Sl
 {
     std::vector<std::pair<int, const StaffEvent*>> notes;
     const auto start = toScoreBeats (slur.measure, slur.beat), end = start + slur.length;
-    const auto beatsPerMeasure = score.getBeatsPerMeasure();
-
-    for (auto measure = slur.measure; measure < (int) measureLayouts.size() && measure * beatsPerMeasure <= end + slurNoteTolerance; ++measure)
+    for (auto measure = slur.measure; measure < (int) measureLayouts.size() && score.getMeasureStart (measure) <= end + slurNoteTolerance; ++measure)
         if (const auto* content = getVoiceContent (measure, slur.staff, slur.voice))
             for (const auto& event : content->events)
                 if (const auto at = toScoreBeats (measure, event.onset);
@@ -4552,7 +4604,7 @@ void StaffView::drawSlurs (juce::Graphics& g) const
     // The one being dragged out
     if (slurDrag.has_value())
     {
-        if (const auto slur = slurDrag->getSlur (score.getBeatsPerMeasure()))
+        if (const auto slur = slurDrag->getSlur (score))
         {
             if (const auto shape = getSlurShape (*slur))
             {
@@ -4660,11 +4712,11 @@ void StaffView::drawHairpins (juce::Graphics& g) const
     {
         const auto [measure, beat] = *hoverMarkPoint;
 
-        if (measure < score.getNumMeasures() && beat < score.getBeatsPerMeasure())
+        if (measure < score.getNumMeasures() && beat < score.getBeatsPerMeasure (measure))
         {
             const auto start = toScoreBeats (measure, beat);
             g.setColour (hoverColour);
-            drawHairpin (g, *chosen, getHairpinSpan (measure, beat, juce::jmin (start + 1.0, (double) (score.getNumMeasures() * score.getBeatsPerMeasure()))));
+            drawHairpin (g, *chosen, getHairpinSpan (measure, beat, juce::jmin (start + 1.0, (double) score.getTotalBeats())));
         }
     }
 
@@ -4676,7 +4728,7 @@ void StaffView::drawDynamics (juce::Graphics& g, int measure) const
     g.setColour (inkColour);
 
     // Ones on beats a shorter time signature leaves out are kept, but not shown.
-    for (int slot = 0; slot < score.getBeatsPerMeasure() * Score::slotsPerBeat; ++slot)
+    for (int slot = 0; slot < score.getSlotsPerMeasure (measure); ++slot)
     {
         const auto beat = (double) slot / Score::slotsPerBeat;
 
@@ -4702,7 +4754,7 @@ void StaffView::drawHoverDynamic (juce::Graphics& g) const
 
     const auto [measure, beat] = *hoverMarkPoint;
 
-    if (measure >= score.getNumMeasures() || beat >= score.getBeatsPerMeasure() || score.getDynamic (part, measure, beat).has_value())
+    if (measure >= score.getNumMeasures() || beat >= score.getBeatsPerMeasure (measure) || score.getDynamic (part, measure, beat).has_value())
         return;
 
     g.setColour (hoverColour);
@@ -4813,8 +4865,9 @@ void StaffView::mouseMove (const juce::MouseEvent& e)
         return;
     }
 
-    // With a repeat sign chosen, one shows faintly where a click would mark it, or the one a click would take out is red.
-    if (getChosenRepeat().has_value())
+    // With a repeat sign or time signature chosen, one shows faintly where a click would mark
+    // it, or the one a click would take out is red.
+    if (getChosenRepeat().has_value() || getChosenTimeSignature().has_value())
     {
         if (const auto measure = getRepeatMeasureAt (e.position); measure != hoverRepeat)
         {
@@ -5101,8 +5154,8 @@ void StaffView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // With a repeat sign chosen, a click marks it, or takes it out, when the mouse is let go.
-    if (getChosenRepeat().has_value())
+    // With a repeat sign or time signature chosen, a click marks it, or takes it out, when the mouse is let go.
+    if (getChosenRepeat().has_value() || getChosenTimeSignature().has_value())
     {
         pressedRepeat = getRepeatMeasureAt (e.position);
         return;
@@ -5207,8 +5260,7 @@ void StaffView::mouseDrag (const juce::MouseEvent& e)
         if (auto* viewport = findParentComponentOfClass<juce::Viewport>())
             viewport->autoScroll (viewport->getLocalPoint (this, e.position).roundToInt().x, viewport->getHeight() / 2, 40, 24);
 
-        const auto slotsPerMeasure = score.getBeatsPerMeasure() * Score::slotsPerBeat;
-        const auto toSlots = [&] (std::pair<int, double> point) { return point.first * slotsPerMeasure + (int) std::lround (point.second * Score::slotsPerBeat); };
+        const auto toSlots = [&] (std::pair<int, double> point) { return score.getMeasureStartSlot (point.first) + (int) std::lround (point.second * Score::slotsPerBeat); };
 
         if (const auto point = getPastePointAt ({ e.position.x, itemMovePress.y }); point.has_value() && itemMovePressPoint.has_value())
             itemMoveSlots = juce::jmax (-itemMovePassage->origin, toSlots (*point) - toSlots (*itemMovePressPoint));
@@ -5620,12 +5672,26 @@ void StaffView::mouseUp (const juce::MouseEvent& e)
         return;
     }
 
+    // A time signature changes to it from the start of the measure clicked, for every part.
+    // Clicking where it changes to it already takes the change out. The first measure's is the
+    // score's opening time signature.
+    if (const auto beats = getChosenTimeSignature(); beats.has_value() && repeatMeasure.has_value() && ! e.mouseWasDraggedSinceMouseDown())
+    {
+        if (*repeatMeasure > 0 && score.getTimeSignatureChange (*repeatMeasure) == beats)
+            score.setTimeSignatureChange (*repeatMeasure, std::nullopt);
+        else
+            score.setTimeSignatureChange (*repeatMeasure, *beats);
+
+        hoverHintHidden = true;
+        return;
+    }
+
     // A click on a slur takes it out, and a drag from one note to another marks one.
     if (isSlurChosen())
     {
         if (! e.mouseWasDraggedSinceMouseDown() && clickedSlur.has_value())
             score.removeSlur (part, clickedSlur->staff, clickedSlur->measure, clickedSlur->beat, clickedSlur->voice);
-        else if (const auto slur = draggedSlur.has_value() ? draggedSlur->getSlur (score.getBeatsPerMeasure()) : std::nullopt)
+        else if (const auto slur = draggedSlur.has_value() ? draggedSlur->getSlur (score) : std::nullopt)
             score.setSlur (part, *slur);
 
         hoverSlur = findSlurAt (e.position);
@@ -5836,10 +5902,10 @@ std::optional<Note> StaffView::getTupletNoteAt (juce::Point<float> point) const
     // as far back as it needs to fit in the measure
     auto spot = getNoteAt (point, juce::jmin (length, 1.0));
 
-    if (! spot.has_value() || score.chordUsesStaff (part, spot->measure, spot->staff) || length > (double) score.getBeatsPerMeasure())
+    if (! spot.has_value() || score.chordUsesStaff (part, spot->measure, spot->staff) || length > (double) score.getBeatsPerMeasure (spot->measure))
         return {};
 
-    spot->beat = juce::jmin (spot->beat, (double) score.getBeatsPerMeasure() - length);
+    spot->beat = juce::jmin (spot->beat, (double) score.getBeatsPerMeasure (spot->measure) - length);
     spot->length = noteBeats;
     spot->staccato = staccato;
     spot->voice = score.chooseVoice (part, spot->staff, spot->measure, spot->beat, length, Score::Adding::tuplet, spot->pitch).voice;
@@ -5974,7 +6040,7 @@ std::optional<Note> StaffView::getNoteToClickAt (juce::Point<float> point) const
     {
         if (const auto end = getHeldNoteEnd (note->staff, note->measure, note->beat, note->voice))
         {
-            if (*end < score.getBeatsPerMeasure())
+            if (*end < score.getBeatsPerMeasure (note->measure))
                 note->beat = *end;
             else if (note->measure + 1 < score.getNumMeasures())
                 note = Note { note->staff, note->measure + 1, 0.0, note->pitch, note->part, note->length, note->staccato, note->voice };
@@ -5993,7 +6059,7 @@ std::optional<Note> StaffView::getNoteToClickAt (juce::Point<float> point) const
 std::optional<double> StaffView::getHeldNoteEnd (Staff staff, int measure, double beat, int noteVoice) const
 {
     // As long as they're shown, which may be shorter than they were added, in a shorter time signature
-    const auto slots = score.getBeatsPerMeasure() * Score::slotsPerBeat;
+    const auto slots = score.getSlotsPerMeasure (measure);
     const auto slot = (int) std::lround (beat * Score::slotsPerBeat);
 
     if (const auto tuplet = score.getTuplet (part, staff, measure, beat, noteVoice))
@@ -6037,7 +6103,7 @@ void StaffView::notifyPlaced (Staff staff, int measure, double beat, int placedV
 
     // As long as they're shown, to the next point a note can start, or the end of the score
     const auto next = score.getFollowingBeat (part, staff, measure, beat, placedVoice);
-    onPlaced (next.has_value() ? toScoreBeats (next->first, next->second) : (double) (score.getNumMeasures() * score.getBeatsPerMeasure()));
+    onPlaced (next.has_value() ? toScoreBeats (next->first, next->second) : (double) score.getTotalBeats());
 }
 
 void StaffView::clickNote (const Note& note)
@@ -6166,7 +6232,7 @@ StaffView::Erasable StaffView::findErasableAt (juce::Point<float> point) const
     // A dynamic's letters
     for (int m = juce::jmax (0, nearMeasure - 1); m <= nearMeasure + 1 && m < score.getNumMeasures() && ! found.dynamic.has_value(); ++m)
     {
-        for (int slot = 0; slot < score.getBeatsPerMeasure() * Score::slotsPerBeat; ++slot)
+        for (int slot = 0; slot < score.getSlotsPerMeasure (m); ++slot)
         {
             const auto beat = (double) slot / Score::slotsPerBeat;
 
@@ -6195,6 +6261,12 @@ StaffView::Erasable StaffView::findErasableAt (juce::Point<float> point) const
                 if ((type == music::Repeat::start ? score.hasRepeatStart (m) : score.hasRepeatEnd (m))
                     && getRepeatSignSpan (m, type).expanded (0.3f * staffSpace).contains (point.x))
                     found.repeat = std::pair { m, type };
+
+    // A change of time signature, anywhere over its numbers
+    for (int m = juce::jmax (1, nearMeasure - 1); m <= nearMeasure + 1 && m < score.getNumMeasures(); ++m)
+        if (score.getTimeSignatureChange (m).has_value() && getShownMeasures().contains (m)
+            && getTimeSignatureChangeBounds (m).expanded (0.3f * staffSpace).contains (point))
+            found.timeSignature = m;
 
     // A rit. or a tempo, anywhere over its words
     found.tempo = findTempoMarkAt (point);
@@ -6257,6 +6329,9 @@ void StaffView::eraseAt (juce::Point<float> point)
 
     if (found.fermata.has_value())
         score.setFermata (part, std::get<0> (*found.fermata), std::get<1> (*found.fermata), std::get<2> (*found.fermata), false);
+
+    if (found.timeSignature.has_value())
+        score.setTimeSignatureChange (*found.timeSignature, std::nullopt);
 
     if (found.repeat.has_value())
     {
@@ -6460,7 +6535,7 @@ std::optional<std::pair<int, double>> StaffView::getFollowingWrittenBeat (int me
         if (event.isRest() || ! juce::exactlyEqual (event.onset, onset))
             continue;
 
-        if (const auto end = onset + event.getPlayedBeats(); end < (double) score.getBeatsPerMeasure() - 1.0e-9)
+        if (const auto end = onset + event.getPlayedBeats(); end < (double) score.getBeatsPerMeasure (measure) - 1.0e-9)
             return std::pair { measure, end };
 
         if (measure + 1 < (int) measureLayouts.size())
@@ -6590,7 +6665,7 @@ void StaffView::setHoverMarkPoint (std::optional<std::pair<int, double>> point)
     // A hairpin's hint reaches into the next beat.
     const auto area = [this] (std::pair<int, double> p)
     {
-        return getBeatArea (p.first, p.second).getUnion (getBeatArea (p.first, juce::jmin (p.second + 1.0, (double) score.getBeatsPerMeasure() - 0.5)))
+        return getBeatArea (p.first, p.second).getUnion (getBeatArea (p.first, juce::jmin (p.second + 1.0, (double) score.getBeatsPerMeasure (p.first) - 0.5)))
                    .expanded (juce::roundToInt (staffSpace), 0);
     };
 
@@ -6684,7 +6759,7 @@ void StaffView::updateChordButtons()
         {
             return numChords == 1 && index == 0 ? layout.x
                  : index >= numChords ? layout.x + layout.width
-                                      : getOnsetX (measure, (double) score.getChordStart (index, numChords) / Score::slotsPerBeat) - 0.5f * layout.beatWidth;
+                                      : getOnsetX (measure, (double) score.getChordStart (measure, index, numChords) / Score::slotsPerBeat) - 0.5f * layout.beatWidth;
         };
 
         for (int chordIndex = 0; chordIndex < Score::maxChordsPerMeasure; ++chordIndex)

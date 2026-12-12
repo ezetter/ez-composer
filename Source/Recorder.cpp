@@ -35,7 +35,12 @@ Recorder::Recorder (Piece& pieceToUse)
 
 int Recorder::getScoreSlots (const Score& score)
 {
-    return (int) score.getPerformanceOrder().size() * score.getBeatsPerMeasure() * Score::slotsPerBeat;
+    auto slots = 0;
+
+    for (auto measure : score.getPerformanceOrder())
+        slots += score.getSlotsPerMeasure (measure);
+
+    return slots;
 }
 
 void Recorder::keyDown (int midiNote, int page, double beat, int partId)
@@ -109,19 +114,32 @@ void Recorder::write (const HeldKey& key, double endBeat)
     if (part < 0 || pitch.step < 0)
         return;
 
-    const auto slotsPerMeasure = score.getBeatsPerMeasure() * Score::slotsPerBeat;
     const auto scoreSlots = getScoreSlots (score);
 
-    // Which measure as it's written each measure as it's played is
+    // Which measure as it's written each measure as it's played is, and where each played one
+    // starts, in 64ths, each as long as its time signature makes it
     const auto order = score.getPerformanceOrder();
-    const auto writtenMeasure = [&] (int at) { return order[(size_t) (at / slotsPerMeasure)]; };
+    std::vector<int> playedStarts { 0 };
+
+    for (auto measure : order)
+        playedStarts.push_back (playedStarts.back() + score.getSlotsPerMeasure (measure));
+
+    const auto playedIndex = [&] (int at)
+    {
+        const auto after = std::upper_bound (playedStarts.begin(), playedStarts.end() - 1, at);
+        return juce::jlimit (0, (int) order.size() - 1, (int) std::distance (playedStarts.begin(), after) - 1);
+    };
+
+    const auto writtenMeasure = [&] (int at) { return order[(size_t) playedIndex (at)]; };
+    const auto slotIn = [&] (int at) { return at - playedStarts[(size_t) playedIndex (at)]; };
+    const auto barlineAfter = [&] (int at) { return playedStarts[(size_t) playedIndex (at) + 1]; };
 
     // A note's at least a 16th, and stops where the next note on its staff starts, or the score ends.
     auto end = endBeat < key.beat ? scoreSlots : (int) std::lround (endBeat * Score::slotsPerBeat / grid) * grid;
     end = juce::jmin (juce::jmax (end, key.start + grid), key.cut.value_or (scoreSlots), scoreSlots);
 
     // It stops where the music goes back for a repeat, too, as there's nowhere to tie it to.
-    for (auto barline = (key.start / slotsPerMeasure + 1) * slotsPerMeasure; barline < end; barline += slotsPerMeasure)
+    for (auto barline = barlineAfter (key.start); barline < end; barline = barlineAfter (barline))
     {
         if (writtenMeasure (barline) != writtenMeasure (barline - 1) + 1)
         {
@@ -144,8 +162,8 @@ void Recorder::write (const HeldKey& key, double endBeat)
     for (auto at = key.start; at < end;)
     {
         const auto measure = writtenMeasure (at);
-        const auto slot = at % slotsPerMeasure;
-        const auto barline = (at / slotsPerMeasure + 1) * slotsPerMeasure;
+        const auto slot = slotIn (at);
+        const auto barline = barlineAfter (at);
         const auto lastMeasure = end <= barline;
         int length = 0;
 
@@ -161,8 +179,8 @@ void Recorder::write (const HeldKey& key, double endBeat)
             auto room = juce::jmin (barline, key.cut.value_or (barline));
 
             for (auto later = end; later < room; later += grid)
-                if (! score.getNotes (part, key.staff, measure, toBeats (later % slotsPerMeasure)).empty()
-                    || ! score.getNotes (part, key.staff, measure, toBeats (later % slotsPerMeasure), 1).empty())
+                if (! score.getNotes (part, key.staff, measure, toBeats (slotIn (later))).empty()
+                    || ! score.getNotes (part, key.staff, measure, toBeats (slotIn (later)), 1).empty())
                     room = later;
 
             length = getNearestLength (end - at, room - at);
@@ -217,7 +235,7 @@ void Recorder::write (const HeldKey& key, double endBeat)
         const auto [from, fromLength, fromVoice] = notes[i - 1];
         const auto [to, toLength, toVoice] = notes[i];
         const auto fromMeasure = writtenMeasure (from), toMeasure = writtenMeasure (to);
-        const auto fromBeat = toBeats (from % slotsPerMeasure), toBeat = toBeats (to % slotsPerMeasure);
+        const auto fromBeat = toBeats (slotIn (from)), toBeat = toBeats (slotIn (to));
 
         if (from + fromLength == to && fromVoice == toVoice && ! score.isTied (part, key.staff, fromMeasure, fromBeat, pitch, fromVoice))
             score.toggleTie (part, key.staff, fromMeasure, fromBeat, toMeasure, toBeat, pitch, fromVoice);

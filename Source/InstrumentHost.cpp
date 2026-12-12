@@ -555,9 +555,12 @@ InstrumentHost::Passage InstrumentHost::createPassage (const std::vector<const S
 
         // Each page at its own tempo, which starts again where it starts
         result.tempo.append (pagePassage.tempo, beat, (double) offset / sampleRate);
-        result.sections.push_back ({ beat, page->getBeatsPerMeasure() });
+
+        for (const auto& section : pagePassage.sections)
+            result.sections.push_back ({ beat + section.beat, section.beatsPerMeasure });
+
         result.length += pagePassage.length;
-        beat += page->getNumMeasures() * page->getBeatsPerMeasure();
+        beat += page->getTotalBeats();
     }
 
     return result;
@@ -570,21 +573,36 @@ InstrumentHost::Passage InstrumentHost::createPassage (const Score& score, int f
     for (int part = 0; part < score.getNumParts(); ++part)
         result.events.push_back (createNoteEvents (score, part, firstMeasure, lastMeasure, sampleRate));
 
-    const auto beatsPerMeasure = score.getBeatsPerMeasure();
     result.tempo = score.getTempoMap();
-    result.firstBeat = (double) (firstMeasure * beatsPerMeasure);
-    result.length = result.getSample ((double) ((lastMeasure + 1) * beatsPerMeasure), sampleRate);
-    result.sections.push_back ({ result.firstBeat, beatsPerMeasure });
+    result.firstBeat = (double) score.getMeasureStart (firstMeasure);
+    result.length = result.getSample ((double) score.getMeasureStart (lastMeasure + 1), sampleRate);
+
+    // A section for each time signature, from where it starts
+    for (auto measure = firstMeasure; measure <= lastMeasure; ++measure)
+        if (measure == firstMeasure || score.getBeatsPerMeasure (measure) != score.getBeatsPerMeasure (measure - 1))
+            result.sections.push_back ({ (double) score.getMeasureStart (measure), score.getBeatsPerMeasure (measure) });
 
     // The metronome's beats, the first of each measure its downbeat
-    for (int beat = 0;; ++beat)
+    for (auto measure = firstMeasure;; ++measure)
     {
-        const auto sample = result.getSample (result.firstBeat + beat, sampleRate);
+        const auto start = score.getMeasureStart (measure);
+        auto finished = false;
 
-        if (sample >= result.length)
+        for (int beat = 0; beat < score.getBeatsPerMeasure (measure); ++beat)
+        {
+            const auto sample = result.getSample ((double) (start + beat), sampleRate);
+
+            if (sample >= result.length)
+            {
+                finished = true;
+                break;
+            }
+
+            result.beats.push_back ({ sample, beat == 0 });
+        }
+
+        if (finished)
             break;
-
-        result.beats.push_back ({ sample, beat % beatsPerMeasure == 0 });
     }
 
     // Nothing sounds past the end, so a loop's notes are all finished before it starts again.
@@ -623,7 +641,7 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
 {
     // When each beat comes, from the start of the first measure, at the tempo, slowing after a rit.
     const auto tempo = score.getTempoMap();
-    const auto firstBeat = (double) (firstMeasure * score.getBeatsPerMeasure());
+    const auto firstBeat = (double) score.getMeasureStart (firstMeasure);
     const auto firstSeconds = tempo.getSeconds (firstBeat);
     const auto secondsAt = [&] (double beat) { return tempo.getSeconds (beat) - firstSeconds; };
     std::vector<Sounding> soundings;
@@ -634,17 +652,19 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
 
     // The slurs, from where their first notes start to where their last notes do, in beats from
     // the start of the score
-    const auto beatsPerMeasure = (double) score.getBeatsPerMeasure();
-    const auto slurs = score.getSlurs (part);
+    std::vector<std::pair<SlurMark, double>> slurs;     // each with where it starts
+
+    for (const auto& slur : score.getSlurs (part))
+        slurs.push_back ({ slur, score.getMeasureStart (slur.measure) + slur.beat });
 
     /** How a slur has a note played: in one, legato, or as its last note, detached a little */
     enum class Slurred { no, legato, last };
 
     const auto getSlurred = [&] (Staff staff, int voice, double beat)
     {
-        for (const auto& slur : slurs)
+        for (const auto& [slur, start] : slurs)
         {
-            const auto start = slur.measure * beatsPerMeasure + slur.beat, end = start + slur.length;
+            const auto end = start + slur.length;
 
             // Within half a 64th, as a tuplet's notes needn't start on one
             constexpr auto tolerance = 0.5 / Score::slotsPerBeat;
@@ -658,7 +678,7 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
 
     for (auto measure = firstMeasure; measure <= lastMeasure; ++measure)
     {
-        const auto start = measure * beatsPerMeasure;
+        const auto start = (double) score.getMeasureStart (measure);
         const auto content = getMeasureContent (score, part, measure);
 
         // Each staff's first voice, then the second, where it has one
@@ -735,7 +755,7 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
                     {
                         soundings[index].end = onset + staccatoProportion * (end - onset);
                     }
-                    else if (const auto slurred = getSlurred ((Staff) (lane % 2), (int) (lane / 2), measure * beatsPerMeasure + event.onset);
+                    else if (const auto slurred = getSlurred ((Staff) (lane % 2), (int) (lane / 2), start + event.onset);
                              slurred == Slurred::legato)
                     {
                         soundings[index].end = end + juce::jmin (legatoOverlap, (end - onset) / 2.0);
@@ -796,7 +816,7 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
     // Lifted and put straight down again, it goes down a moment after it comes up, so the
     // instrument hears it lift.
     constexpr double relift = 0.05;
-    const auto passageSeconds = secondsAt ((lastMeasure + 1) * beatsPerMeasure);
+    const auto passageSeconds = secondsAt ((double) score.getMeasureStart (lastMeasure + 1));
     const auto pedals = score.getPedals (part);
 
     for (size_t i = 0; i < pedals.size(); ++i)

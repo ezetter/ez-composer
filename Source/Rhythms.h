@@ -37,7 +37,7 @@ struct RhythmPlan
     std::array<std::optional<juce::Range<int>>, 2> spans;
 };
 
-RhythmPlan planRhythm (const SavedRhythm&, int times, const Note& start, int beatsPerMeasure);
+RhythmPlan planRhythm (const SavedRhythm&, int times, const Note& start, const Score&);
 
 /** The rhythms saved, for every score, in the app's settings. */
 using RhythmLibrary = SavedLibrary<SavedRhythm>;

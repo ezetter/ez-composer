@@ -283,7 +283,7 @@ void ChordEditor::loadChord()
 
         // Halves chosen last in 4/4, or thirds in 3/4, don't carry over to a time signature
         // they don't fit.
-        if (! score.canDivide (chord.style.division))
+        if (! score.canDivide (chord.style.division, measure))
             chord.style.division = 1;
     }
 }
@@ -496,16 +496,16 @@ void ChordEditor::update()
     // Half a measure in 2/4 or 4/4, or a third in 3/4, one, or two, which only a block or rolled
     // chord can last, held over them. A rhythm says how many measures it lasts.
     const auto melodic = music::isMelodic (style.type);
-    const auto division = score.getDivision (chord);
+    const auto division = score.getDivision (chord, measure);
     chordLengthBox.clear (juce::dontSendNotification);
 
-    if (score.canDivide (2))
+    if (score.canDivide (2, measure))
         chordLengthBox.addItem ("Half measure", halfMeasureId);
 
-    if (score.canDivide (3))
+    if (score.canDivide (3, measure))
         chordLengthBox.addItem ("Third of a measure", thirdMeasureId);
 
-    if (score.canDivide (4))
+    if (score.canDivide (4, measure))
         chordLengthBox.addItem ("Quarter measure", quarterMeasureId);
 
     chordLengthBox.addItem ("One measure", oneMeasureId);
@@ -517,8 +517,8 @@ void ChordEditor::update()
     chordLengthBox.setSelectedId (division == 2 ? halfMeasureId : division == 3 ? thirdMeasureId : division == 4 ? quarterMeasureId : style.measures > 1 ? twoMeasuresId : oneMeasureId,
                                   juce::dontSendNotification);
     chordLengthBox.setEnabled (! style.rhythm.has_value());
-    const auto parts = juce::String (score.canDivide (3) ? "a third of a measure, leaving the rest for two more chords"
-                                     : score.canDivide (4) ? "half or a quarter of a measure, leaving the rest for more chords"
+    const auto parts = juce::String (score.canDivide (3, measure) ? "a third of a measure, leaving the rest for two more chords"
+                                     : score.canDivide (4, measure) ? "half or a quarter of a measure, leaving the rest for more chords"
                                                            : "half a measure, leaving the other half for another chord");
     chordLengthBox.setTooltip (style.rhythm.has_value() ? "The rhythm says how many measures the chord lasts. Choose No Rhythm to choose a length."
                                : melodic ? "How long the chord lasts: " + parts + ", or one. Only block and rolled chords last two."
@@ -527,8 +527,8 @@ void ChordEditor::update()
     // The length the notes are, chosen or as the chord type makes them, with only lengths that
     // fit in the chord to choose from: whole notes in a 4/4 measure, half notes in half of it,
     // and dotted halves only in a 3/4 measure, which they fill.
-    const auto chordLength = score.getChordSlots (chord);
-    const auto length = score.getChordNoteLength (chord);
+    const auto chordLength = score.getChordSlots (chord, measure);
+    const auto length = score.getChordNoteLength (chord, measure);
     auto selected = 0;
     noteLengthBox.clear (juce::dontSendNotification);
 
@@ -623,7 +623,7 @@ void ChordEditor::update()
     }
 
     const auto* existing = score.getChord (part, measure, chordIndex);
-    removeButton.setEnabled (existing != nullptr && (existing->hasNotes() || score.getDivision (*existing) == 1));
+    removeButton.setEnabled (existing != nullptr && (existing->hasNotes() || score.getDivision (*existing, measure) == 1));
     removeButton.setTooltip (! removeButton.isEnabled() ? "There's no chord here to take out"
                              : division > 1 ? "Take the chord out of its part of the measure, leaving rests, and the window open for a new one"
                                                  : "Take the chord out of the measure, leaving the window open for a new one");

@@ -36,17 +36,17 @@ void PositionRuler::paint (juce::Graphics& g)
         return;
 
     // A tall tick with its number on each measure's first beat, and short ticks on its other beats
-    const auto beatsPerMeasure = score.getBeatsPerMeasure();
     g.setFont (juce::FontOptions (11.0f));
 
-    for (int measure = 0; measure < score.getNumMeasures(); ++measure)
+    for (int measure = 0, start = 0; measure < score.getNumMeasures(); start += score.getBeatsPerMeasure (measure), ++measure)
     {
-        const auto first = getBeatX (*view, measure * beatsPerMeasure);
+        const auto beatsPerMeasure = score.getBeatsPerMeasure (measure);
+        const auto first = getBeatX (*view, start);
 
         if (first > bounds.getRight())
             break;
 
-        if (getBeatX (*view, (measure + 1) * beatsPerMeasure) < bounds.getX())
+        if (getBeatX (*view, start + beatsPerMeasure) < bounds.getX())
             continue;
 
         g.setColour (juce::Colours::black.withAlpha (0.55f));
@@ -57,7 +57,7 @@ void PositionRuler::paint (juce::Graphics& g)
         g.setColour (juce::Colours::black.withAlpha (0.35f));
 
         for (int beat = 1; beat < beatsPerMeasure; ++beat)
-            g.fillRect (juce::Rectangle<float> (getBeatX (*view, measure * beatsPerMeasure + beat) - 0.5f, bounds.getBottom() - 7.0f, 1.0f, 7.0f));
+            g.fillRect (juce::Rectangle<float> (getBeatX (*view, start + beat) - 0.5f, bounds.getBottom() - 7.0f, 1.0f, 7.0f));
     }
 
     // The marker: filled while the score plays, an outline where it'll start from

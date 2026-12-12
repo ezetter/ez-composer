@@ -375,13 +375,16 @@ public:
         std::optional<RestSpot> rest;                           // a rest written in, there
         std::optional<std::pair<int, music::Tempo>> tempo;      // the measure of a rit. or a tempo there, and which it is
         std::optional<std::tuple<Staff, int, double>> fermata;  // the staff, measure and beat of a fermata there
+        std::optional<int> timeSignature;                       // a measure whose change of time signature is there
 
         bool isEmpty() const { return ! note.has_value() && ! tie.has_value() && ! dynamic.has_value() && ! hairpin.has_value() && ! slur.has_value() && ! pedal.has_value()
-                                      && ! repeat.has_value() && ! ending.has_value() && ! rest.has_value() && ! tempo.has_value() && ! fermata.has_value(); }
+                                      && ! repeat.has_value() && ! ending.has_value() && ! rest.has_value() && ! tempo.has_value() && ! fermata.has_value()
+                                      && ! timeSignature.has_value(); }
         bool operator== (const Erasable& other) const
         {
             return note == other.note && tie == other.tie && dynamic == other.dynamic && hairpin == other.hairpin && slur == other.slur && pedal == other.pedal
-                && repeat == other.repeat && ending == other.ending && rest == other.rest && tempo == other.tempo && fermata == other.fermata;
+                && repeat == other.repeat && ending == other.ending && rest == other.rest && tempo == other.tempo && fermata == other.fermata
+                && timeSignature == other.timeSignature;
         }
     };
 
@@ -521,6 +524,9 @@ public:
         signature on the first line, and room after the last barline, in pixels.
     */
     static float getLineMargins (const Score&, bool timeSignature);
+
+    /** The room a change of time signature takes at the start of a measure, or 0 */
+    static float getTimeSignatureRoom (const Score&, int measure);
 
 private:
     struct MeasureLayout
@@ -696,7 +702,7 @@ private:
         SlurMark from, to;
 
         /** The slur it marks, either way round, or nothing while it's on one note */
-        std::optional<SlurMark> getSlur (int beatsPerMeasure) const;
+        std::optional<SlurMark> getSlur (const Score&) const;
     };
     void drawHairpin (juce::Graphics&, music::Hairpin, juce::Range<float> span) const;
 
@@ -871,6 +877,15 @@ private:
 
     /** The measure a click at this point would mark a repeat sign at the start or end of, if any. */
     std::optional<int> getRepeatMeasureAt (juce::Point<float>) const;
+
+    /** The time signature chosen to mark, as its number of beats, if one is */
+    std::optional<int> getChosenTimeSignature() const;
+
+    /** Draws a measure's change of time signature, or the one chosen, after its barline */
+    void drawTimeSignatureChange (juce::Graphics&, int measure, int beats) const;
+
+    /** Where a measure's change of time signature is drawn, across the staves */
+    juce::Rectangle<float> getTimeSignatureChangeBounds (int measure) const;
 
     /** Draws a repeat sign, in the current colour: at the start of a measure, a thick line, a thin
         one and two dots on each staff, or at its end, the dots, a thin line and a thick one.
@@ -1052,7 +1067,7 @@ private:
     juce::Random random;
     std::optional<music::Marking> marking;          // marked by clicks and drags, instead of adding notes
     std::optional<std::pair<int, double>> hoverMarkPoint, pressedDynamic, pressedPedal;
-    std::optional<int> hoverRepeat, pressedRepeat;  // where a click would mark the repeat sign chosen, or take it out
+    std::optional<int> hoverRepeat, pressedRepeat;  // where a click would mark the repeat sign or time signature chosen, or take it out
     std::optional<HairpinMark> hoverHairpin, pressedHairpin;     // the hairpin under the mouse, and one a click would take out
     std::optional<HairpinDrag> hairpinDrag;
     std::optional<SlurMark> hoverSlur, pressedSlur;     // the slur under the mouse, and one a click would take out

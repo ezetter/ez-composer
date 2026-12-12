@@ -677,6 +677,7 @@ private:
     struct PlayedMeasure
     {
         int page, measure, beatsPerMeasure;
+        int writtenStart;       // the beat of its page it starts on, as written
         double start;           // in beats from the start of what's played
         double pageStart;       // where its page starts, the time it's played
     };
@@ -934,7 +935,7 @@ private:
         staccato and tuplets; the dynamics and hairpins; the repeat signs and endings; the pedal;
         or the rest lengths. They're listed with the rests after the notes.
     */
-    enum class NotationGroup { notes, dynamics, flow, pedal, rests, tempo };     // in the order they were added, as the one shown is saved
+    enum class NotationGroup { notes, dynamics, flow, pedal, rests, tempo, timeSignature };     // in the order they were added, as the one shown is saved
     controls::TileComboBoxLookAndFeel tileComboBoxLookAndFeel;
     juce::ComboBox notationGroupBox;     // at the top left of the score, over the staves: which group shows
     NotationGroup notationGroup = NotationGroup::notes;

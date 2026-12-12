@@ -318,8 +318,13 @@ namespace music
     /** How much longer a fermata holds its note: half as long again. */
     constexpr double fermataHold = 1.5;
 
-    /** Something marked on the score to say how it's played: a dynamic, a hairpin, a slur, the
-        pedal, a repeat sign, a tempo mark, or a fermata.
+    /** A time signature, marked at the start of a measure to change to it there: 2/4, 3/4 or 4/4,
+        its value the number of quarter-note beats in a measure.
     */
-    using Marking = std::variant<Dynamic, Hairpin, Pedal, Repeat, Slur, Tempo, Fermata>;
+    enum class TimeSignature { twoFour = 2, threeFour = 3, fourFour = 4 };
+
+    /** Something marked on the score to say how it's played: a dynamic, a hairpin, a slur, the
+        pedal, a repeat sign, a tempo mark, a fermata, or a change of time signature.
+    */
+    using Marking = std::variant<Dynamic, Hairpin, Pedal, Repeat, Slur, Tempo, Fermata, TimeSignature>;
 }

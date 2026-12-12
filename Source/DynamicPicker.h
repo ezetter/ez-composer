@@ -11,9 +11,10 @@
 
 /** Small buttons, side by side, showing the dynamics from ppp to fff, then a crescendo and a
     decrescendo hairpin, then a slur, then the sustain pedal, then start and end repeat signs and
-    first and second endings, then a fermata, rit. and a tempo, for choosing one for the score to
-    mark. Clicking the chosen one again goes back to none. Only one group shows at a time: the
-    dynamics, hairpins and slur, the repeat signs and endings, the fermata and tempo marks, or the pedal.
+    first and second endings, then a fermata, rit. and a tempo, then the time signatures 2/4, 3/4
+    and 4/4, for choosing one for the score to mark. Clicking the chosen one again goes back to
+    none. Only one group shows at a time: the dynamics, hairpins and slur, the repeat signs and
+    endings, the fermata and tempo marks, the time signatures, or the pedal.
 */
 class DynamicPicker final : public juce::Component
 {
@@ -30,7 +31,7 @@ public:
     std::function<void (std::optional<music::Marking>)> onChange;
 
     /** The groups of buttons, one shown at a time */
-    enum class Group { dynamics, flow, tempo, pedal };
+    enum class Group { dynamics, flow, tempo, timeSignature, pedal };
 
     /** The group a marking's button is in */
     static Group getGroup (const music::Marking&);
@@ -60,7 +61,7 @@ private:
     };
 
     MusicGlyphs glyphs;
-    std::array<std::unique_ptr<MarkingButton>, music::allDynamics.size() + 10> buttons;
+    std::array<std::unique_ptr<MarkingButton>, music::allDynamics.size() + 13> buttons;
     std::optional<music::Marking> choice;
     Group shownGroup = Group::dynamics;
 

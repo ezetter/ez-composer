@@ -603,8 +603,10 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse)
     notationGroupBox.addItem ("Dynamics", (int) NotationGroup::dynamics + 1);
     notationGroupBox.addItem ("Flow", (int) NotationGroup::flow + 1);
     notationGroupBox.addItem ("Tempo", (int) NotationGroup::tempo + 1);
+    notationGroupBox.addItem ("Time signature", (int) NotationGroup::timeSignature + 1);
     notationGroupBox.addItem ("Pedal", (int) NotationGroup::pedal + 1);
-    notationGroupBox.setTooltip ("Which notation controls show: note lengths, staccato and tuplets; rests; dynamics, hairpins and slurs; repeats and endings; fermatas, rit. and a tempo; or the pedal");
+    notationGroupBox.setTooltip ("Which notation controls show: note lengths, staccato and tuplets; rests; dynamics, hairpins and slurs; repeats and endings; "
+                                 "fermatas, rit. and a tempo; changes of time signature; or the pedal");
     notationGroupBox.setWantsKeyboardFocus (false);
     notationGroupBox.setLookAndFeel (&tileComboBoxLookAndFeel);
     notationGroupBox.setColour (juce::ComboBox::textColourId, juce::Colour (0xff1b1b1b));
@@ -679,7 +681,7 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse)
     addAndMakeVisible (dynamicPicker);
 
     // Only the notation controls shown last are visible.
-    showNotationGroup ((NotationGroup) juce::jlimit (0, (int) NotationGroup::tempo, settings.getIntValue (notationGroupKey, 0)));
+    showNotationGroup ((NotationGroup) juce::jlimit (0, (int) NotationGroup::timeSignature, settings.getIntValue (notationGroupKey, 0)));
     addAndMakeVisible (eraserButton);
     addAndMakeVisible (selectButton);
 
@@ -1209,7 +1211,7 @@ void MainComponent::scoreChanged()
     {
         const auto& written = piece.getPage (page);
         auto& start = playbackStarts[(size_t) page];
-        start = juce::jlimit (0.0, (double) (written.getNumMeasures() * written.getBeatsPerMeasure() - 1), start);
+        start = juce::jlimit (0.0, (double) (written.getTotalBeats() - 1), start);
     }
 
     positionRuler.repaint();
@@ -1901,7 +1903,7 @@ void MainComponent::showApplyProgressionPanel (juce::Component& button)
     startingStyle.rhythm.reset();
 
     auto panel = std::make_unique<ApplyProgressionPanel> (savedProgressions.getAll(), startingStyle, activePart, getPlaybackMeasure(),
-                                                          score.getBeatsPerMeasure(), lastProgressionApplied, savedRhythms.getAll());
+                                                          score.getBeatsPerMeasure (getPlaybackMeasure()), lastProgressionApplied, savedRhythms.getAll());
     auto* panelPointer = panel.get();
     const auto close = [panelPointer]
     {
@@ -1934,7 +1936,7 @@ void MainComponent::applyProgression (const SavedProgression& progression, const
     const auto chords = progression.createChords (score.getKey(), style);
     const auto chordMeasures = progression.getChordMeasures();                  // those each was tied over
     const auto chordPositions = progression.getChordPositions();                // in measures they shared
-    const auto count = score.getChordsLength (chords, chordMeasures, chordPositions);       // in measures
+    const auto count = score.getChordsLength (first, chords, chordMeasures, chordPositions);       // in measures
 
     if (chords.empty())
         return;
@@ -2022,7 +2024,7 @@ int MainComponent::getPlaybackMeasure() const
         if (const auto at = toWrittenPosition (*played); at.has_value() && at->page == piece.getCurrentPage())
             beat = at->beat;
 
-    return juce::jlimit (0, score.getNumMeasures(), (int) std::floor (beat / score.getBeatsPerMeasure() + 1.0e-9));
+    return juce::jlimit (0, score.getNumMeasures(), score.findMeasure (beat).first);
 }
 
 void MainComponent::showScalePanel (juce::Component& button)
@@ -2446,6 +2448,7 @@ void MainComponent::setMarking (std::optional<music::Marking> marking)
     dynamicPicker.setChoice (marking);
     showNotationGroup (DynamicPicker::getGroup (*marking) == DynamicPicker::Group::flow    ? NotationGroup::flow
                      : DynamicPicker::getGroup (*marking) == DynamicPicker::Group::tempo   ? NotationGroup::tempo
+                     : DynamicPicker::getGroup (*marking) == DynamicPicker::Group::timeSignature ? NotationGroup::timeSignature
                      : DynamicPicker::getGroup (*marking) == DynamicPicker::Group::pedal   ? NotationGroup::pedal
                                                                                             : NotationGroup::dynamics);
     showLengthChoice (false);
@@ -2559,7 +2562,6 @@ void MainComponent::moveSelection (int slots, int steps, bool semitones)
 
     // Taken out, then written where it goes, so it can overlap where it was. Move stays on.
     // It can't go before the start, and going nowhere changes nothing.
-    const auto slotsPerMeasure = score.getBeatsPerMeasure() * Score::slotsPerBeat;
     const auto at = juce::jmax (0, passage.origin + slots);
 
     if (at == passage.origin && steps == 0)
@@ -2567,7 +2569,8 @@ void MainComponent::moveSelection (int slots, int steps, bool semitones)
 
     const auto wasMoving = movingItems;
     score.removeItems (selection.part, selection.items);
-    selectItems (selection.part, score.writePassage (selection.part, *moved, at / slotsPerMeasure, (double) (at % slotsPerMeasure) / Score::slotsPerBeat));
+    const auto [measure, slot] = score.findMeasureSlot (at);
+    selectItems (selection.part, score.writePassage (selection.part, *moved, measure, (double) slot / Score::slotsPerBeat));
     setMovingItems (wasMoving);
 }
 
@@ -2610,10 +2613,9 @@ void MainComponent::repeatSelection()
         return;
 
     // Straight after the last of it ends. That done, nothing's selected, so the buttons are out of the way.
-    const auto slotsPerMeasure = score.getBeatsPerMeasure() * Score::slotsPerBeat;
-    const auto at = passage.origin + passage.length;
+    const auto [measure, slot] = score.findMeasureSlot (passage.origin + passage.length);
     clearItemSelection();
-    score.writePassage (part, passage, at / slotsPerMeasure, (double) (at % slotsPerMeasure) / Score::slotsPerBeat);
+    score.writePassage (part, passage, measure, (double) slot / Score::slotsPerBeat);
 }
 
 void MainComponent::copySelection (bool cut)
@@ -2716,7 +2718,7 @@ void MainComponent::checkSelectedNote()
 
     const auto& note = *selectedNote;
     auto there = juce::isPositiveAndBelow (note.part, score.getNumParts()) && juce::isPositiveAndBelow (note.measure, score.getNumMeasures())
-              && note.beat < score.getBeatsPerMeasure();
+              && note.beat < score.getBeatsPerMeasure (note.measure);
 
     if (there && ! getSelectedTupletNote().has_value())
     {
@@ -2818,14 +2820,18 @@ void MainComponent::moveSelectedNoteBy (int slots)
         return;
 
     const auto note = *selectedNote;
-    const auto slotsPerMeasure = score.getBeatsPerMeasure() * Score::slotsPerBeat;
-    const auto at = note.measure * slotsPerMeasure + (int) std::lround (note.beat * Score::slotsPerBeat) + slots;
+    const auto at = score.getMeasureStartSlot (note.measure) + (int) std::lround (note.beat * Score::slotsPerBeat) + slots;
 
-    // Not before the start, nor past the end, nor into a measure whose chord has the staff
-    if (at < 0 || at / slotsPerMeasure >= score.getNumMeasures() || score.chordUsesStaff (note.part, at / slotsPerMeasure, note.staff))
+    if (at < 0)
         return;
 
-    Note moved { note.staff, at / slotsPerMeasure, (double) (at % slotsPerMeasure) / Score::slotsPerBeat, note.pitch, note.part,
+    // Not past the end, nor into a measure whose chord has the staff
+    const auto [toMeasure, toSlot] = score.findMeasureSlot (at);
+
+    if (toMeasure >= score.getNumMeasures() || score.chordUsesStaff (note.part, toMeasure, note.staff))
+        return;
+
+    Note moved { note.staff, toMeasure, (double) toSlot / Score::slotsPerBeat, note.pitch, note.part,
                  score.getNoteLength (note.part, note.staff, note.measure, note.beat, note.voice),
                  score.isStaccato (note.part, note.staff, note.measure, note.beat, note.voice), note.voice };
 
@@ -3520,7 +3526,6 @@ void MainComponent::takeStepKeys()
 
     const auto page = piece.getCurrentPage();
     const auto part = activePart;
-    const auto beatsPerMeasure = score.getBeatsPerMeasure();
 
     for (const auto& key : instrumentHost.takeRecordedKeys())
     {
@@ -3535,20 +3540,20 @@ void MainComponent::takeStepKeys()
                 // A tuplet left unfinished, with the marker where it left off, is gone on from at its end.
                 if (stepTuplet.has_value() && ! isTupletStepContinuing (page)
                     && stepTuplet->page == page && std::abs (start - stepTuplet->next) < 1.0e-6)
-                    start = stepTuplet->tuplet.measure * beatsPerMeasure + stepTuplet->tuplet.beat + stepTuplet->tuplet.getLength();
+                    start = score.getMeasureStart (stepTuplet->tuplet.measure) + stepTuplet->tuplet.beat + stepTuplet->tuplet.getLength();
 
                 // Anything new starts on a 64th note.
                 if (! isTupletStepContinuing (page))
                     start = std::ceil (start * Score::slotsPerBeat - 1.0e-6) / Score::slotsPerBeat;
 
-                const auto measure = (int) std::floor (start / beatsPerMeasure + 1.0e-9);
+                const auto measure = score.findMeasure (start).first;
 
                 history.beginGesture();
 
                 while (score.getNumMeasures() <= measure)
                     score.addMeasure();
 
-                const auto beat = start - measure * beatsPerMeasure;
+                const auto beat = start - score.getMeasureStart (measure);
                 const auto pitch = music::spellMidiNote (score.getKey(), key.noteNumber);
                 const auto staff = key.noteNumber >= 60 ? Staff::treble : Staff::bass;
 
@@ -3560,7 +3565,7 @@ void MainComponent::takeStepKeys()
 
                 stepTuplet.reset();
                 lastStepNotes = std::exchange (stepNotes, {});
-                const auto room = (int) std::lround ((beatsPerMeasure - beat) * Score::slotsPerBeat);
+                const auto room = (int) std::lround ((score.getBeatsPerMeasure (measure) - beat) * Score::slotsPerBeat);
                 const auto chosen = addingRests                 ? restLengthPicker.getLength()
                                   : noteLengthPicker.isTuplet() ? noteLengthPicker.getTupletLength()
                                                                 : noteLengthPicker.getLength();
@@ -3606,7 +3611,7 @@ void MainComponent::takeStepKeys()
             // at the end.
             if (stepKeysHeld.empty() && stepChord.has_value())
             {
-                auto next = stepChord->measure * beatsPerMeasure + stepChord->beat + stepChord->length;
+                auto next = score.getMeasureStart (stepChord->measure) + stepChord->beat + stepChord->length;
 
                 // After a tuplet's last note, on from its end exactly.
                 if (stepChord->tupletNote && stepTuplet.has_value())
@@ -3617,7 +3622,7 @@ void MainComponent::takeStepKeys()
                         stepTuplet.reset();
                 }
 
-                while (score.getNumMeasures() * beatsPerMeasure <= next + 1.0e-9)
+                while (score.getTotalBeats() <= next + 1.0e-9)
                     score.addMeasure();
 
                 playbackStarts[(size_t) page] = next;
@@ -3625,7 +3630,7 @@ void MainComponent::takeStepKeys()
                 stepChord.reset();
                 history.endGesture();
 
-                scrollToMeasure ((int) std::floor (next / beatsPerMeasure + 1.0e-9));
+                scrollToMeasure (score.findMeasure (next).first);
                 showPlaybackPosition();
             }
         }
@@ -3651,12 +3656,12 @@ void MainComponent::moveStepMarker (int steps)
         return;
 
     const auto page = piece.getCurrentPage();
-    const auto end = (double) (score.getNumMeasures() * score.getBeatsPerMeasure());
+    const auto end = (double) score.getTotalBeats();
     const auto moved = juce::jlimit (0.0, end, playbackStarts[(size_t) page] + steps * getStepLength());
 
     playbackStarts[(size_t) page] = std::abs (moved - std::round (moved)) < 1.0e-9 ? std::round (moved) : moved;
     pausedAt.reset();
-    scrollToMeasure (juce::jmin (score.getNumMeasures() - 1, (int) std::floor (moved / score.getBeatsPerMeasure() + 1.0e-9)));
+    scrollToMeasure (juce::jmin (score.getNumMeasures() - 1, score.findMeasure (moved).first));
     showPlaybackPosition();
 }
 
@@ -3679,8 +3684,6 @@ bool MainComponent::isTupletStepContinuing (int page) const
 
 bool MainComponent::startTupletStep (int page, double start, Staff staff, music::Pitch pitch)
 {
-    const auto beatsPerMeasure = score.getBeatsPerMeasure();
-
     if (isTupletStepContinuing (page))
     {
         // Going on with the tuplet as it's written now, undone or changed as it may be
@@ -3696,8 +3699,8 @@ bool MainComponent::startTupletStep (int page, double start, Staff staff, music:
         if (! juce::isPositiveAndBelow (activePart, score.getNumParts()))
             return false;
 
-        const auto measure = (int) std::floor (start / beatsPerMeasure + 1.0e-9);
-        const auto beat = start - measure * beatsPerMeasure;
+        const auto [measure, beat] = score.findMeasure (start);
+        const auto beatsPerMeasure = score.getBeatsPerMeasure (measure);
         const auto chosen = noteLengthPicker.getTupletLength();
 
         // Its notes as long as chosen, or shorter, to fit in what's left of the measure, all
@@ -3748,7 +3751,7 @@ bool MainComponent::startTupletStep (int page, double start, Staff staff, music:
     const auto onset = tuplet.getNoteOnset (step.placed);
     ++step.placed;
     const auto end = step.placed >= tuplet.getNumNotes() ? tuplet.beat + tuplet.getLength() : tuplet.getNoteOnset (step.placed);
-    step.next = tuplet.measure * beatsPerMeasure + end;
+    step.next = score.getMeasureStart (tuplet.measure) + end;
     stepChord = StepChord { tuplet.measure, onset, end - onset, true };
     return true;
 }
@@ -3802,7 +3805,7 @@ void MainComponent::pausePlayback()
     if (measure.page != piece.getCurrentPage())
         piece.choosePage (measure.page);
 
-    playbackStarts[(size_t) measure.page] = measure.measure * measure.beatsPerMeasure + beatsIn;
+    playbackStarts[(size_t) measure.page] = measure.writtenStart + beatsIn;
     pausedAt = PausedPosition { measure.page, measure.measure, (int) timesBefore, beatsIn };
     showPlaybackPosition();
 }
@@ -4075,8 +4078,8 @@ void MainComponent::updatePerformance()
 
         for (auto measure : written.getPerformanceOrder())
         {
-            playedMeasures.push_back ({ page, measure, written.getBeatsPerMeasure(), start, pageStart });
-            start += written.getBeatsPerMeasure();
+            playedMeasures.push_back ({ page, measure, written.getBeatsPerMeasure (measure), written.getMeasureStart (measure), start, pageStart });
+            start += written.getBeatsPerMeasure (measure);
         }
     }
 }
@@ -4100,14 +4103,14 @@ std::optional<MainComponent::WrittenPosition> MainComponent::toWrittenPosition (
     const auto after = std::upper_bound (playedMeasures.begin(), playedMeasures.end(), playedBeats,
                                          [] (double beat, const PlayedMeasure& measure) { return beat < measure.start; });
     const auto& measure = playedMeasures[(size_t) juce::jmax (0, (int) std::distance (playedMeasures.begin(), after) - 1)];
-    return WrittenPosition { measure.page, measure.measure * measure.beatsPerMeasure + (playedBeats - measure.start), playedBeats - measure.pageStart };
+    return WrittenPosition { measure.page, measure.writtenStart + (playedBeats - measure.start), playedBeats - measure.pageStart };
 }
 
 std::optional<double> MainComponent::toPlayedBeats (int page, double writtenBeats) const
 {
     for (const auto& measure : playedMeasures)
-        if (measure.page == page && measure.measure == (int) std::floor (writtenBeats / measure.beatsPerMeasure))
-            return measure.start + (writtenBeats - measure.measure * measure.beatsPerMeasure);
+        if (measure.page == page && writtenBeats >= measure.writtenStart - 1.0e-9 && writtenBeats < measure.writtenStart + measure.beatsPerMeasure - 1.0e-9)
+            return measure.start + (writtenBeats - measure.writtenStart);
 
     return {};
 }
@@ -4244,9 +4247,8 @@ void MainComponent::stepMeasure (int direction)
     // of the one before.
     auto page = piece.getCurrentPage();
     const auto& written = piece.getPage (page);
-    const auto measure = juce::jlimit (0, written.getNumMeasures() - 1,
-                                       (int) std::floor (playbackStarts[(size_t) page] / written.getBeatsPerMeasure() + 1.0e-9)) + direction;
-    auto start = (double) (measure * written.getBeatsPerMeasure());
+    const auto measure = juce::jlimit (0, written.getNumMeasures() - 1, written.findMeasure (playbackStarts[(size_t) page]).first) + direction;
+    auto start = (double) written.getMeasureStart (measure);
 
     if (measure >= written.getNumMeasures())
     {
@@ -4263,7 +4265,7 @@ void MainComponent::stepMeasure (int direction)
         if (isPlayingWholePiece() && page > 0)
         {
             const auto& previous = piece.getPage (--page);
-            start = (double) ((previous.getNumMeasures() - 1) * previous.getBeatsPerMeasure());
+            start = (double) previous.getMeasureStart (previous.getNumMeasures() - 1);
         }
     }
 
@@ -4273,7 +4275,7 @@ void MainComponent::stepMeasure (int direction)
     if (page != piece.getCurrentPage())
         piece.choosePage (page);
 
-    scrollToMeasure ((int) (start / piece.getPage (page).getBeatsPerMeasure()));
+    scrollToMeasure (piece.getPage (page).findMeasure (start).first);
     showPlaybackPosition();
 }
 
@@ -4410,7 +4412,7 @@ void MainComponent::showPlaybackPosition()
     // On the score page, the line that's playing is kept in view.
     if (showingScorePage)
     {
-        scrollToMeasure ((int) std::floor (*position / score.getBeatsPerMeasure() + 1.0e-9));
+        scrollToMeasure (score.findMeasure (*position).first);
         return;
     }
 
@@ -4853,6 +4855,7 @@ void MainComponent::showNotationGroup (NotationGroup group)
         dynamicPicker.showGroup (group == NotationGroup::dynamics ? DynamicPicker::Group::dynamics
                                : group == NotationGroup::flow     ? DynamicPicker::Group::flow
                                : group == NotationGroup::tempo    ? DynamicPicker::Group::tempo
+                               : group == NotationGroup::timeSignature ? DynamicPicker::Group::timeSignature
                                                                   : DynamicPicker::Group::pedal);
 
     // A dynamic, repeat sign or pedal chosen from a group that's hidden goes, and clicks add notes again.

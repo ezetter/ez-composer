@@ -51,7 +51,7 @@ ScorePanel::ScorePanel (Score& scoreToEdit)
     for (auto beats : { 2, 3, 4 })
         timeSignatureBox.addItem (juce::String (beats) + "/4", beats);
 
-    timeSignatureBox.setTooltip ("How many beats each measure has. Notes past a shorter measure's end are kept, and come back if it grows.");
+    timeSignatureBox.setTooltip ("How many beats each measure has, from the start to the first change of time signature, if there is one. Notes past a shorter measure's end are kept, and come back if it grows.");
     timeSignatureBox.onChange = [this] { score.setBeatsPerMeasure (timeSignatureBox.getSelectedId()); };
 
     alternateBox.addItemList ({ "None", "Root", "Octave", "Block chord", "Rolled chord" }, 1);
@@ -191,7 +191,7 @@ void ScorePanel::update()
     majorButton.setToggleState (! score.isMinor(), juce::dontSendNotification);
     minorButton.setToggleState (score.isMinor(), juce::dontSendNotification);
     signatureLabel.setText (music::getKeySignatureText (score.getKey()), juce::dontSendNotification);
-    timeSignatureBox.setSelectedId (score.getBeatsPerMeasure(), juce::dontSendNotification);
+    timeSignatureBox.setSelectedId (score.getOpeningBeatsPerMeasure(), juce::dontSendNotification);
     alternateBox.setSelectedId ((int) score.getAlternateStaff (part) + 1, juce::dontSendNotification);
     alternateBox.setTooltip ("What the other staff shows under or over every chord of instrument " + juce::String (part + 1));
 

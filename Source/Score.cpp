@@ -112,7 +112,7 @@ void Score::copyFrom (const Score& other)
     nextPartId = other.nextPartId;
     keyIndex = other.keyIndex;
     minor = other.minor;
-    beatsPerMeasure = other.beatsPerMeasure;
+    openingBeatsPerMeasure = other.openingBeatsPerMeasure;
     beatsPerMinute = other.beatsPerMinute;
     name = other.name;
     sendSynchronousChangeMessage();
@@ -133,7 +133,7 @@ void Score::makeBlankPageLike (const Score& other)
     nextPartId = other.nextPartId;
     keyIndex = other.keyIndex;
     minor = other.minor;
-    beatsPerMeasure = other.beatsPerMeasure;
+    openingBeatsPerMeasure = other.openingBeatsPerMeasure;
     beatsPerMinute = other.beatsPerMinute;
     name = {};
     sendSynchronousChangeMessage();
@@ -216,8 +216,10 @@ void Score::followKeyChange (std::optional<music::Key> keepNotesFrom)
     // Notes set on the piano keep their pitches, so describe them again in the new key.
     for (auto& part : parts)
     {
-        for (auto& measure : part.measures)
+        for (int measureIndex = 0; measureIndex < (int) part.measures.size(); ++measureIndex)
         {
+            auto& measure = part.measures[(size_t) measureIndex];
+
             for (auto* chord : measure.getChords())
             {
                 if (chord->has_value() && (*chord)->keyboardNotes.has_value())
@@ -246,7 +248,7 @@ void Score::followKeyChange (std::optional<music::Key> keepNotesFrom)
                 }
             }
 
-            tidyChord (measure);
+            tidyMeasureChords (measure, measureIndex);
         }
     }
 
@@ -257,16 +259,135 @@ void Score::setBeatsPerMeasure (int newBeatsPerMeasure)
 {
     jassert (newBeatsPerMeasure >= 2 && newBeatsPerMeasure <= maxBeatsPerMeasure);
 
-    if (newBeatsPerMeasure == beatsPerMeasure)
+    if (newBeatsPerMeasure == openingBeatsPerMeasure)
         return;
 
-    beatsPerMeasure = newBeatsPerMeasure;
+    openingBeatsPerMeasure = newBeatsPerMeasure;
+    tidyTimeSignatures();
+    sendSynchronousChangeMessage();
+}
 
-    for (auto& part : parts)
-        for (auto& measure : part.measures)
-            tidyChord (measure);
+int Score::getBeatsPerMeasure (int measure) const noexcept
+{
+    for (auto m = juce::jmin (measure, (int) repeats.size() - 1); m > 0; --m)
+        if (repeats[(size_t) m].beatsPerMeasure > 0)
+            return repeats[(size_t) m].beatsPerMeasure;
+
+    return openingBeatsPerMeasure;
+}
+
+std::optional<int> Score::getTimeSignatureChange (int measure) const noexcept
+{
+    if (measure <= 0 || measure >= (int) repeats.size() || repeats[(size_t) measure].beatsPerMeasure == 0)
+        return {};
+
+    return repeats[(size_t) measure].beatsPerMeasure;
+}
+
+void Score::setTimeSignatureChange (int measure, std::optional<int> beats)
+{
+    if (measure == 0)
+    {
+        if (beats.has_value())
+            setBeatsPerMeasure (*beats);
+
+        return;
+    }
+
+    if (! juce::isPositiveAndBelow (measure, (int) repeats.size()))
+        return;
+
+    jassert (! beats.has_value() || (*beats >= 2 && *beats <= maxBeatsPerMeasure));
+    const auto old = repeats;
+    repeats[(size_t) measure].beatsPerMeasure = beats.value_or (0);
+    tidyTimeSignatures();
+
+    if (std::equal (old.begin(), old.end(), repeats.begin(), [] (const RepeatSigns& a, const RepeatSigns& b) { return a.beatsPerMeasure == b.beatsPerMeasure; }))
+        return;
 
     sendSynchronousChangeMessage();
+}
+
+bool Score::hasTimeSignatureChanges() const noexcept
+{
+    return std::any_of (std::next (repeats.begin()), repeats.end(), [] (const RepeatSigns& signs) { return signs.beatsPerMeasure > 0; });
+}
+
+void Score::tidyTimeSignatures()
+{
+    // A change to the time signature already in force changes nothing, so it goes.
+    if (! repeats.empty() && repeats.front().beatsPerMeasure > 0)
+        openingBeatsPerMeasure = repeats.front().beatsPerMeasure;
+
+    auto inForce = openingBeatsPerMeasure;
+
+    for (size_t measure = 0; measure < repeats.size(); ++measure)
+    {
+        auto& beats = repeats[measure].beatsPerMeasure;
+
+        if (measure == 0 || beats == inForce)
+            beats = 0;
+        else if (beats > 0)
+            inForce = beats;
+    }
+
+    for (auto& part : parts)
+        for (int measure = 0; measure < (int) part.measures.size(); ++measure)
+            tidyMeasureChords (part.measures[(size_t) measure], measure);
+}
+
+void Score::spellOutTimeSignatures()
+{
+    for (int measure = (int) repeats.size(); --measure >= 0;)
+        repeats[(size_t) measure].beatsPerMeasure = getBeatsPerMeasure (measure);
+}
+
+int Score::getMeasureStart (int measure) const noexcept
+{
+    auto start = 0, beats = openingBeatsPerMeasure;
+    const auto written = juce::jmin (measure, (int) repeats.size());
+
+    for (int m = 0; m < written; ++m)
+    {
+        if (m > 0 && repeats[(size_t) m].beatsPerMeasure > 0)
+            beats = repeats[(size_t) m].beatsPerMeasure;
+
+        start += beats;
+    }
+
+    return start + juce::jmax (0, measure - written) * beats;
+}
+
+std::pair<int, double> Score::findMeasure (double scoreBeat) const noexcept
+{
+    if (scoreBeat <= 0.0)
+        return { 0, scoreBeat };
+
+    auto start = 0, beats = openingBeatsPerMeasure;
+
+    for (int m = 0;; ++m)
+    {
+        if (m > 0 && m < (int) repeats.size() && repeats[(size_t) m].beatsPerMeasure > 0)
+            beats = repeats[(size_t) m].beatsPerMeasure;
+
+        // Past the written measures, the rest are all the same length.
+        if (m >= (int) repeats.size())
+        {
+            const auto more = (int) std::floor ((scoreBeat - start) / beats + 1.0e-9);
+            return { m + more, scoreBeat - start - more * beats };
+        }
+
+        if (scoreBeat < start + beats - 1.0e-9)
+            return { m, scoreBeat - start };
+
+        start += beats;
+    }
+}
+
+std::pair<int, int> Score::findMeasureSlot (int scoreSlot) const noexcept
+{
+    const auto [measure, beat] = findMeasure (toBeats (scoreSlot));
+    return { measure, scoreSlot - getMeasureStartSlot (measure) };
 }
 
 void Score::setAlternateStaff (int part, music::AlternateStaff newAlternateStaff)
@@ -317,8 +438,10 @@ void Score::cloneMeasures()
         part.measures.insert (part.measures.end(), copy.begin(), copy.end());
     }
 
+    spellOutTimeSignatures();
     const auto copiedRepeats = repeats;
     repeats.insert (repeats.end(), copiedRepeats.begin(), copiedRepeats.end());
+    tidyTimeSignatures();
 
     sendSynchronousChangeMessage();
 }
@@ -333,7 +456,10 @@ bool Score::removeMeasures (int first, int count)
     for (auto& part : parts)
         part.measures.erase (part.measures.begin() + first, part.measures.begin() + first + count);
 
+    // The measures left keep their time signatures.
+    spellOutTimeSignatures();
     repeats.erase (repeats.begin() + first, repeats.begin() + first + count);
+    tidyTimeSignatures();
     tidyEndings();
     pruneTies();
     sendSynchronousChangeMessage();
@@ -348,7 +474,10 @@ bool Score::insertMeasures (int toBarline, int count)
     for (auto& part : parts)
         part.measures.insert (part.measures.begin() + toBarline, (size_t) count, Measure {});
 
-    repeats.insert (repeats.begin() + toBarline, (size_t) count, RepeatSigns {});
+    // The measures put in are in the time signature of the one before them, and the others keep theirs.
+    spellOutTimeSignatures();
+    repeats.insert (repeats.begin() + toBarline, (size_t) count, RepeatSigns { .beatsPerMeasure = getBeatsPerMeasure (toBarline - 1) });
+    tidyTimeSignatures();
     tidyEndings();
     pruneTies();
     sendSynchronousChangeMessage();
@@ -375,7 +504,10 @@ bool Score::moveMeasures (int first, int count, int toBarline)
     for (auto& part : parts)
         move (part.measures);
 
+    // Each measure keeps its time signature, wherever it goes.
+    spellOutTimeSignatures();
     move (repeats);
+    tidyTimeSignatures();
     tidyEndings();
     pruneTies();
     sendSynchronousChangeMessage();
@@ -614,7 +746,14 @@ bool Score::addEndings (int firstMeasure)
     for (auto m = first; m <= last; ++m)
         repeats[(size_t) m].ending = 1;
 
+    // Its measures are in the same time signatures as the first's.
+    spellOutTimeSignatures();
     repeats.insert (repeats.begin() + last + 1, (size_t) length, RepeatSigns { .ending = 2 });
+
+    for (auto m = 0; m < length; ++m)
+        repeats[(size_t) (last + 1 + m)].beatsPerMeasure = repeats[(size_t) (first + m)].beatsPerMeasure;
+
+    tidyTimeSignatures();
 
     pruneTies();
     sendSynchronousChangeMessage();
@@ -719,12 +858,15 @@ void Score::writePerformance (Score& performance) const
         played.ritardando = signs.ritardando;
         played.aTempo = signs.aTempo;
         played.tempoResets = i > 0 && (signs.start || repeats[(size_t) order[i - 1]].end || order[i] != order[i - 1] + 1);
+
+        // Each measure keeps its time signature, wherever it's played.
+        played.beatsPerMeasure = getBeatsPerMeasure (order[i]);
     }
 
     performance.nextPartId = nextPartId;
     performance.keyIndex = keyIndex;
     performance.minor = minor;
-    performance.beatsPerMeasure = beatsPerMeasure;
+    performance.openingBeatsPerMeasure = order.empty() ? openingBeatsPerMeasure : getBeatsPerMeasure (order.front());
     performance.beatsPerMinute = beatsPerMinute;
 }
 
@@ -737,7 +879,7 @@ std::optional<double> Score::getTempoMark (int measure, music::Tempo kind) const
     // One on a beat a shorter time signature leaves out is kept, but doesn't count.
     const auto slot = kind == music::Tempo::ritardando ? repeats[(size_t) measure].ritardando : repeats[(size_t) measure].aTempo;
 
-    if (slot < 0 || slot >= getSlotsPerMeasure())
+    if (slot < 0 || slot >= getSlotsPerMeasure (measure))
         return {};
 
     return toBeats (slot);
@@ -749,7 +891,7 @@ void Score::setTempoMark (int measure, music::Tempo kind, std::optional<double> 
         return;
 
     auto& slot = kind == music::Tempo::ritardando ? repeats[(size_t) measure].ritardando : repeats[(size_t) measure].aTempo;
-    const auto newSlot = beat.has_value() ? juce::jlimit (0, getSlotsPerMeasure() - 1, toSlot (*beat)) : -1;
+    const auto newSlot = beat.has_value() ? juce::jlimit (0, getSlotsPerMeasure (measure) - 1, toSlot (*beat)) : -1;
 
     if (slot == newSlot)
         return;
@@ -772,9 +914,9 @@ TempoMap Score::getTempoMap() const
     TempoMap map (beatsPerMinute);
     auto slowing = false;
 
-    for (int measure = 0; measure < getNumMeasures(); ++measure)
+    for (int measure = 0, measureStart = 0; measure < getNumMeasures(); measureStart += getBeatsPerMeasure (measure), ++measure)
     {
-        const auto start = (double) (measure * beatsPerMeasure);
+        const auto start = (double) measureStart;
         const auto& signs = repeats[(size_t) measure];
 
         // Back to the score's tempo past a repeat sign
@@ -801,7 +943,7 @@ TempoMap Score::getTempoMap() const
             }
             else if (ritardando.has_value() && ! slowing)
             {
-                map.slowFrom (start + *ritardando, beatsPerMeasure);
+                map.slowFrom (start + *ritardando, getBeatsPerMeasure (measure));
                 slowing = true;
             }
         }
@@ -812,12 +954,12 @@ TempoMap Score::getTempoMap() const
     std::vector<std::pair<double, double>> held;
 
     for (int part = 0; part < getNumParts(); ++part)
-        for (int measure = 0; measure < getNumMeasures(); ++measure)
+        for (int measure = 0, measureStart = 0; measure < getNumMeasures(); measureStart += getBeatsPerMeasure (measure), ++measure)
             for (auto staff : { Staff::treble, Staff::bass })
-                for (int slot = 0; slot < getSlotsPerMeasure(); ++slot)
+                for (int slot = 0; slot < getSlotsPerMeasure (measure); ++slot)
                     if (parts[(size_t) part].measures[(size_t) measure].fermatas[(size_t) staff][(size_t) slot])
                         if (const auto length = getLengthStartingAt (part, staff, measure, toBeats (slot)); length > 0.0)
-                            held.emplace_back ((double) (measure * beatsPerMeasure) + toBeats (slot), (double) (measure * beatsPerMeasure) + toBeats (slot) + length);
+                            held.emplace_back ((double) measureStart + toBeats (slot), (double) measureStart + toBeats (slot) + length);
 
     std::sort (held.begin(), held.end());
     std::vector<std::pair<double, double>> merged;
@@ -842,7 +984,7 @@ bool Score::hasFermata (int part, Staff staff, int measure, double beat) const
     const auto slot = toSlot (beat);
 
     if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (measure, getNumMeasures())
-        || ! juce::isPositiveAndBelow (slot, getSlotsPerMeasure()))
+        || ! juce::isPositiveAndBelow (slot, getSlotsPerMeasure (measure)))
         return false;
 
     return getMeasure (part, measure).fermatas[(size_t) staff][(size_t) slot] && getLengthStartingAt (part, staff, measure, beat) > 0.0;
@@ -853,7 +995,7 @@ void Score::setFermata (int part, Staff staff, int measure, double beat, bool sh
     const auto slot = toSlot (beat);
 
     if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (measure, getNumMeasures())
-        || ! juce::isPositiveAndBelow (slot, getSlotsPerMeasure()))
+        || ! juce::isPositiveAndBelow (slot, getSlotsPerMeasure (measure)))
         return;
 
     if (shouldHave && getLengthStartingAt (part, staff, measure, beat) <= 0.0)
@@ -893,7 +1035,7 @@ bool Score::hasFermatas (int part, Staff staff, juce::Range<int> measures) const
     {
         const auto& flags = getMeasure (part, measure).fermatas[(size_t) staff];
 
-        for (int slot = 0; slot < getSlotsPerMeasure(); ++slot)
+        for (int slot = 0; slot < getSlotsPerMeasure (measure); ++slot)
             if (flags[(size_t) slot] && getLengthStartingAt (part, staff, measure, toBeats (slot)) > 0.0)
                 return true;
     }
@@ -1035,7 +1177,7 @@ bool Score::addNote (const Note& note)
 bool Score::putNote (const Note& note)
 {
     const auto slot = toSlot (note.beat);
-    const auto slots = getSlotsPerMeasure();
+    const auto slots = getSlotsPerMeasure (note.measure);
 
     jassert (juce::isPositiveAndBelow (note.measure, getNumMeasures()));
     jassert (juce::isPositiveAndBelow (slot, slots));
@@ -1087,8 +1229,7 @@ bool Score::putNote (const Note& note)
 
 void Score::placeNotes (int part, const std::array<std::optional<juce::Range<int>>, 2>& clearedByStaff, const std::vector<PlacedNote>& notes, int voice)
 {
-    const auto slotsPerMeasure = getSlotsPerMeasure();
-    const auto toAbsolute = [&] (int measure, double beat) { return measure * slotsPerMeasure + toSlot (beat); };
+    const auto toAbsolute = [&] (int measure, double beat) { return getMeasureStartSlot (measure) + toSlot (beat); };
 
     // Measures for all of it
     auto end = 0;
@@ -1100,7 +1241,7 @@ void Score::placeNotes (int part, const std::array<std::optional<juce::Range<int
     for (const auto& placed : notes)
         end = juce::jmax (end, toAbsolute (placed.note.measure, placed.note.beat) + toSlot (placed.note.length));
 
-    while (getNumMeasures() * slotsPerMeasure < end)
+    while (getMeasureStartSlot (getNumMeasures()) < end)
     {
         for (auto& eachPart : parts)
             eachPart.measures.emplace_back();
@@ -1135,12 +1276,11 @@ void Score::placeNotes (int part, const std::array<std::optional<juce::Range<int
 
 void Score::clearStretch (int part, Staff staff, juce::Range<int> span, int voice)
 {
-    const auto slotsPerMeasure = getSlotsPerMeasure();
     const auto lane = getLane (staff, voice);
 
     for (auto at = span.getStart(); at < span.getEnd(); ++at)
     {
-        const auto measure = at / slotsPerMeasure, slot = at % slotsPerMeasure;
+        const auto [measure, slot] = findMeasureSlot (at);
 
         if (! juce::isPositiveAndBelow (measure, getNumMeasures()) || chordUsesStaff (part, measure, staff))
             continue;
@@ -1156,7 +1296,7 @@ void Score::clearStretch (int part, Staff staff, juce::Range<int> span, int voic
 
     // A note held over into it ends where it starts, as long as a note can be, and a tuplet
     // playing as it starts is taken out.
-    if (const auto measure = span.getStart() / slotsPerMeasure, start = span.getStart() % slotsPerMeasure;
+    if (const auto [measure, start] = findMeasureSlot (span.getStart());
         juce::isPositiveAndBelow (measure, getNumMeasures()) && ! chordUsesStaff (part, measure, staff))
     {
         auto& m = getMeasure (part, measure);
@@ -1175,7 +1315,7 @@ bool Score::hasItem (int part, const WrittenItem& item) const
     const auto slot = toSlot (item.beat);
 
     if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (item.measure, getNumMeasures())
-        || ! juce::isPositiveAndBelow (slot, getSlotsPerMeasure()) || chordUsesStaff (part, item.measure, item.staff))
+        || ! juce::isPositiveAndBelow (slot, getSlotsPerMeasure (item.measure)) || chordUsesStaff (part, item.measure, item.staff))
         return false;
 
     const auto& measure = getMeasure (part, item.measure);
@@ -1197,7 +1337,7 @@ bool Score::hasItem (int part, const WrittenItem& item) const
             // A gap between notes: nothing written on the staff while it lasts
             const auto end = slot + toSlot (item.length);
 
-            if (end <= slot || end > getSlotsPerMeasure())
+            if (end <= slot || end > getSlotsPerMeasure (item.measure))
                 return false;
 
             for (int other = 0; other < end; ++other)
@@ -1215,7 +1355,7 @@ bool Score::hasItem (int part, const WrittenItem& item) const
         }
 
         case WrittenItem::Kind::tuplet:
-            return measure.tuplets[s][(size_t) slot].has_value() && slot + measure.tuplets[s][(size_t) slot]->getLength() <= getSlotsPerMeasure();
+            return measure.tuplets[s][(size_t) slot].has_value() && slot + measure.tuplets[s][(size_t) slot]->getLength() <= getSlotsPerMeasure (item.measure);
     }
 
     return false;
@@ -1224,7 +1364,6 @@ bool Score::hasItem (int part, const WrittenItem& item) const
 Passage Score::getPassage (int part, const std::vector<WrittenItem>& items) const
 {
     Passage passage;
-    const auto slotsPerMeasure = getSlotsPerMeasure();
     auto first = std::numeric_limits<int>::max(), last = 0;
 
     for (auto item = items.begin(); item != items.end(); ++item)
@@ -1235,7 +1374,8 @@ Passage Score::getPassage (int part, const std::vector<WrittenItem>& items) cons
         const auto& measure = getMeasure (part, item->measure);
         const auto slot = toSlot (item->beat);
         const auto s = getLane (item->staff, item->voice);
-        const auto at = item->measure * slotsPerMeasure + slot;
+        const auto at = getMeasureStartSlot (item->measure) + slot;
+        const auto slotsPerMeasure = getSlotsPerMeasure (item->measure);
         auto length = 0;
 
         switch (item->kind)
@@ -1290,7 +1430,7 @@ Passage Score::getPassage (int part, const std::vector<WrittenItem>& items) cons
     // The slurs whose first and last notes are among them
     for (const auto& slur : getSlurs (part))
         if (hasSlurEnds (part, items, slur))
-            passage.slurs.push_back ({ slur.staff, slur.measure * slotsPerMeasure + toSlot (slur.beat) - first, toSlot (slur.length), slur.voice });
+            passage.slurs.push_back ({ slur.staff, getMeasureStartSlot (slur.measure) + toSlot (slur.beat) - first, toSlot (slur.length), slur.voice });
 
     for (auto& note : passage.notes)
         note.start -= first;
@@ -1364,8 +1504,7 @@ std::optional<Passage> Score::transposeSemitones (Passage passage, int semitones
 
 bool Score::hasSlurEnds (int part, const std::vector<WrittenItem>& items, const SlurMark& slur) const
 {
-    const auto slotsPerMeasure = getSlotsPerMeasure();
-    const auto start = slur.measure * slotsPerMeasure + toSlot (slur.beat);
+    const auto start = getMeasureStartSlot (slur.measure) + toSlot (slur.beat);
 
     // A note starting there, or a tuplet with a note starting there, on its staff, in its voice
     const auto hasNoteAt = [&] (int at)
@@ -1375,7 +1514,7 @@ bool Score::hasSlurEnds (int part, const std::vector<WrittenItem>& items, const 
             if (item.staff != slur.staff || item.voice != slur.voice || ! juce::isPositiveAndBelow (item.measure, getNumMeasures()))
                 return false;
 
-            const auto itemAt = item.measure * slotsPerMeasure + toSlot (item.beat);
+            const auto itemAt = getMeasureStartSlot (item.measure) + toSlot (item.beat);
 
             if (item.kind == WrittenItem::Kind::note)
                 return itemAt == at;
@@ -1444,14 +1583,13 @@ void Score::removeItems (int part, const std::vector<WrittenItem>& items)
 std::vector<WrittenItem> Score::writePassage (int part, const Passage& passage, int measure, double beat)
 {
     std::vector<WrittenItem> written;
-    const auto slotsPerMeasure = getSlotsPerMeasure();
-    const auto start = measure * slotsPerMeasure + toSlot (beat);
+    const auto start = getMeasureStartSlot (measure) + toSlot (beat);
 
     if (passage.isEmpty() || ! juce::isPositiveAndBelow (part, getNumParts()) || start < 0)
         return written;
 
     // Measures for all of it
-    while (getNumMeasures() * slotsPerMeasure < start + passage.length)
+    while (getMeasureStartSlot (getNumMeasures()) < start + passage.length)
     {
         for (auto& eachPart : parts)
             eachPart.measures.emplace_back();
@@ -1474,11 +1612,11 @@ std::vector<WrittenItem> Score::writePassage (int part, const Passage& passage, 
     // Slurs starting there in those voices go too, where it has slurs of its own to write.
     if (! passage.slurs.empty())
         for (const auto& slur : getSlurs (part))
-            if (const auto at = slur.measure * slotsPerMeasure + toSlot (slur.beat);
+            if (const auto at = getMeasureStartSlot (slur.measure) + toSlot (slur.beat);
                 used[getLane (slur.staff, slur.voice)] && at >= start && at < start + passage.length)
                 getMeasure (part, slur.measure).slurs[(size_t) slur.staff][(size_t) toSlot (slur.beat)].reset();
 
-    const auto locate = [&] (int at) { return std::pair { at / slotsPerMeasure, at % slotsPerMeasure }; };
+    const auto locate = [&] (int at) { return findMeasureSlot (at); };
 
     // A tuplet has to fit in its measure.
     for (const auto& tuplet : passage.tuplets)
@@ -1486,7 +1624,7 @@ std::vector<WrittenItem> Score::writePassage (int part, const Passage& passage, 
         const auto [m, slot] = locate (start + tuplet.start);
         const Measure::TupletNotes notes { tuplet.noteLength, tuplet.pitches, tuplet.staccato };
 
-        if (slot + notes.getLength() > slotsPerMeasure || chordUsesStaff (part, m, tuplet.staff))
+        if (slot + notes.getLength() > getSlotsPerMeasure (m) || chordUsesStaff (part, m, tuplet.staff))
             continue;
 
         getMeasure (part, m).tuplets[getLane (tuplet.staff, tuplet.voice)][(size_t) slot] = notes;
@@ -1499,7 +1637,7 @@ std::vector<WrittenItem> Score::writePassage (int part, const Passage& passage, 
         for (auto at = start + rest.start, remaining = rest.length; remaining > 0;)
         {
             const auto [m, slot] = locate (at);
-            const auto piece = fitNoteLength (remaining, slotsPerMeasure - slot);
+            const auto piece = fitNoteLength (remaining, getSlotsPerMeasure (m) - slot);
 
             if (! chordUsesStaff (part, m, rest.staff))
             {
@@ -1519,7 +1657,7 @@ std::vector<WrittenItem> Score::writePassage (int part, const Passage& passage, 
         for (auto at = start + note.start, remaining = note.length; remaining > 0;)
         {
             const auto [m, slot] = locate (at);
-            const auto piece = fitNoteLength (remaining, slotsPerMeasure - slot);
+            const auto piece = fitNoteLength (remaining, getSlotsPerMeasure (m) - slot);
 
             if (putNote ({ note.staff, m, toBeats (slot), note.pitch, part, toBeats (piece), note.staccato, note.voice })
                 || hasNoteAt (part, note.staff, m, toBeats (slot), note.pitch.step, note.voice))
@@ -1545,7 +1683,7 @@ std::vector<WrittenItem> Score::writePassage (int part, const Passage& passage, 
     {
         const auto [m, slot] = locate (start + slur.start);
 
-        if (slur.length > 0 && start + slur.start + slur.length < getNumMeasures() * slotsPerMeasure)
+        if (slur.length > 0 && start + slur.start + slur.length < getMeasureStartSlot (getNumMeasures()))
             getMeasure (part, m).slurs[(size_t) slur.staff][(size_t) slot] = SlurStart { slur.voice, slur.length };
     }
 
@@ -1604,7 +1742,7 @@ bool Score::setStaccato (int part, Staff staff, int measure, double beat, bool s
 std::optional<std::pair<int, int>> Score::getFollowingSlot (int part, Staff staff, int measure, int slot, int voice) const
 {
     // As long as the notes are shown: as added, or as fits in the measure.
-    const auto slots = getSlotsPerMeasure();
+    const auto slots = getSlotsPerMeasure (measure);
     const auto length = fitNoteLength (getMeasure (part, measure).lengths[getLane (staff, voice)][(size_t) slot], slots - slot);
 
     if (slot + length < slots)
@@ -1628,7 +1766,7 @@ bool Score::isTied (int part, Staff staff, int measure, double beat, music::Pitc
 {
     const auto slot = toSlot (beat);
 
-    if (slot >= getSlotsPerMeasure())
+    if (slot >= getSlotsPerMeasure (measure))
         return false;
 
     const auto& ties = getMeasure (part, measure).ties[getLane (staff, voice)][(size_t) slot];
@@ -1683,7 +1821,7 @@ void Score::pruneTies()
         for (int measure = 0; measure < getNumMeasures(); ++measure)
             for (int voice = 0; voice < numVoices; ++voice)
                 for (auto staff : { Staff::treble, Staff::bass })
-                    for (int slot = 0; slot < getSlotsPerMeasure(); ++slot)
+                    for (int slot = 0; slot < getSlotsPerMeasure (measure); ++slot)
                     {
                         auto& ties = getMeasure (part, measure).ties[getLane (staff, voice)][(size_t) slot];
                         std::erase_if (ties, [&] (const music::Pitch& pitch) { return ! isTied (part, staff, measure, toBeats (slot), pitch, voice); });
@@ -1699,7 +1837,7 @@ bool Score::addTuplet (const Tuplet& tuplet)
                                             [&] (double allowed) { return juce::exactlyEqual (allowed, tuplet.noteLength); });
 
     if (! juce::isPositiveAndBelow (tuplet.part, getNumParts()) || ! juce::isPositiveAndBelow (tuplet.measure, getNumMeasures())
-        || ! lengthAllowed || length == 0 || ! juce::exactlyEqual (toBeats (slot), tuplet.beat) || slot < 0 || slot + length > getSlotsPerMeasure()
+        || ! lengthAllowed || length == 0 || ! juce::exactlyEqual (toBeats (slot), tuplet.beat) || slot < 0 || slot + length > getSlotsPerMeasure (tuplet.measure)
         || chordUsesStaff (tuplet.part, tuplet.measure, tuplet.staff))
         return false;
 
@@ -1737,9 +1875,9 @@ std::vector<Tuplet> Score::getTuplets (int part, Staff staff, int measure, int v
     std::vector<Tuplet> found;
     const auto& target = getMeasure (part, measure);
 
-    for (int slot = 0; slot < getSlotsPerMeasure(); ++slot)
+    for (int slot = 0; slot < getSlotsPerMeasure (measure); ++slot)
         if (const auto& written = target.tuplets[getLane (staff, voice)][(size_t) slot];
-            written.has_value() && slot + written->getLength() <= getSlotsPerMeasure())
+            written.has_value() && slot + written->getLength() <= getSlotsPerMeasure (measure))
             found.push_back ({ staff, measure, toBeats (slot), part, toBeats (written->noteLength), written->pitches, written->staccato, voice });
 
     return found;
@@ -1772,7 +1910,7 @@ bool Score::removeTuplet (int part, Staff staff, int measure, double beat, int v
 bool Score::addRest (int part, Staff staff, int measure, double beat, double restLength, int voice)
 {
     const auto slot = toSlot (beat);
-    const auto slots = getSlotsPerMeasure();
+    const auto slots = getSlotsPerMeasure (measure);
 
     if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (measure, getNumMeasures())
         || ! juce::isPositiveAndBelow (slot, slots) || chordUsesStaff (part, measure, staff))
@@ -1899,7 +2037,7 @@ void Score::setDynamic (int part, int measure, double beat, std::optional<music:
 
 std::optional<music::Dynamic> Score::getDynamicInForce (int part, int measure, double beat) const
 {
-    for (auto slot = juce::jmin (toSlot (beat), getSlotsPerMeasure() - 1); measure >= 0; slot = getSlotsPerMeasure() - 1, --measure)
+    for (auto slot = juce::jmin (toSlot (beat), getSlotsPerMeasure (measure) - 1); measure >= 0; --measure, slot = getSlotsPerMeasure (measure) - 1)
         for (; slot >= 0; --slot)
             if (const auto dynamic = getMeasure (part, measure).dynamics[(size_t) slot])
                 return dynamic;
@@ -1909,36 +2047,34 @@ std::optional<music::Dynamic> Score::getDynamicInForce (int part, int measure, d
 
 std::vector<HairpinMark> Score::getHairpins (int part) const
 {
-    const auto slotsPerMeasure = getSlotsPerMeasure();
-    const auto scoreEnd = getNumMeasures() * slotsPerMeasure;
+    const auto scoreEnd = getMeasureStartSlot (getNumMeasures());
     std::vector<HairpinMark> hairpins;
 
-    for (int measure = 0; measure < getNumMeasures(); ++measure)
-        for (int slot = 0; slot < slotsPerMeasure; ++slot)
+    for (int measure = 0, measureStart = 0; measure < getNumMeasures(); measureStart += getSlotsPerMeasure (measure), ++measure)
+        for (int slot = 0; slot < getSlotsPerMeasure (measure); ++slot)
             if (const auto& hairpin = getMeasure (part, measure).hairpins[(size_t) slot])
                 hairpins.push_back ({ measure, toBeats (slot), hairpin->type,
-                                      toBeats (juce::jmin (hairpin->length, scoreEnd - measure * slotsPerMeasure - slot)) });
+                                      toBeats (juce::jmin (hairpin->length, scoreEnd - measureStart - slot)) });
 
     return hairpins;
 }
 
 void Score::setHairpin (int part, const HairpinMark& hairpin)
 {
-    const auto slotsPerMeasure = getSlotsPerMeasure();
     const auto slot = toSlot (hairpin.beat);
 
-    if (! juce::isPositiveAndBelow (hairpin.measure, getNumMeasures()) || ! juce::isPositiveAndBelow (slot, slotsPerMeasure))
+    if (! juce::isPositiveAndBelow (hairpin.measure, getNumMeasures()) || ! juce::isPositiveAndBelow (slot, getSlotsPerMeasure (hairpin.measure)))
         return;
 
     // In 64ths from the start of the score, at least an eighth note long if there's room
-    const auto start = hairpin.measure * slotsPerMeasure + slot;
-    const auto room = getNumMeasures() * slotsPerMeasure - start;
+    const auto start = getMeasureStartSlot (hairpin.measure) + slot;
+    const auto room = getMeasureStartSlot (getNumMeasures()) - start;
     const auto end = start + juce::jlimit (juce::jmin (slotsPerBeat / 2, room), room, toSlot (hairpin.length));
 
     // The hairpins it overlaps make way for it.
     for (const auto& other : getHairpins (part))
     {
-        const auto otherStart = other.measure * slotsPerMeasure + toSlot (other.beat);
+        const auto otherStart = getMeasureStartSlot (other.measure) + toSlot (other.beat);
 
         if (otherStart < end && otherStart + toSlot (other.length) > start)
             getMeasure (part, other.measure).hairpins[(size_t) toSlot (other.beat)].reset();
@@ -1961,18 +2097,17 @@ void Score::removeHairpin (int part, int measure, double beat)
 
 std::vector<SlurMark> Score::getSlurs (int part) const
 {
-    const auto slotsPerMeasure = getSlotsPerMeasure();
-    const auto scoreEnd = getNumMeasures() * slotsPerMeasure;
+    const auto scoreEnd = getMeasureStartSlot (getNumMeasures());
     std::vector<SlurMark> slurs;
 
     if (! juce::isPositiveAndBelow (part, getNumParts()))
         return slurs;
 
-    for (int measure = 0; measure < getNumMeasures(); ++measure)
+    for (int measure = 0, measureStart = 0; measure < getNumMeasures(); measureStart += getSlotsPerMeasure (measure), ++measure)
         for (auto staff : { Staff::treble, Staff::bass })
-            for (int slot = 0; slot < slotsPerMeasure; ++slot)
+            for (int slot = 0; slot < getSlotsPerMeasure (measure); ++slot)
                 if (const auto& slur = getMeasure (part, measure).slurs[(size_t) staff][(size_t) slot];
-                    slur.has_value() && measure * slotsPerMeasure + slot + slur->length < scoreEnd)
+                    slur.has_value() && measureStart + slot + slur->length < scoreEnd)
                     slurs.push_back ({ staff, slur->voice, measure, toBeats (slot), toBeats (slur->length) });
 
     std::stable_sort (slurs.begin(), slurs.end(), [] (const SlurMark& a, const SlurMark& b)
@@ -1985,19 +2120,18 @@ std::vector<SlurMark> Score::getSlurs (int part) const
 
 bool Score::setSlur (int part, const SlurMark& slur)
 {
-    const auto slotsPerMeasure = getSlotsPerMeasure();
     const auto slot = toSlot (slur.beat);
     const auto length = toSlot (slur.length);
 
     if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (slur.measure, getNumMeasures())
-        || ! juce::isPositiveAndBelow (slot, slotsPerMeasure) || length <= 0)
+        || ! juce::isPositiveAndBelow (slot, getSlotsPerMeasure (slur.measure)) || length <= 0)
         return false;
 
     // In 64ths from the start of the score, to where its last note starts, which has to be in the score
-    const auto start = slur.measure * slotsPerMeasure + slot;
+    const auto start = getMeasureStartSlot (slur.measure) + slot;
     const auto end = start + length;
 
-    if (end >= getNumMeasures() * slotsPerMeasure)
+    if (end >= getMeasureStartSlot (getNumMeasures()))
         return false;
 
     const SlurStart written { juce::jlimit (0, numVoices - 1, slur.voice), length };
@@ -2008,7 +2142,7 @@ bool Score::setSlur (int part, const SlurMark& slur)
     // The slurs it overlaps on its staff, in its voice, make way for it.
     for (const auto& other : getSlurs (part))
     {
-        const auto otherStart = other.measure * slotsPerMeasure + toSlot (other.beat);
+        const auto otherStart = getMeasureStartSlot (other.measure) + toSlot (other.beat);
 
         if (other.staff == slur.staff && other.voice == written.voice && otherStart < end && otherStart + toSlot (other.length) > start)
             getMeasure (part, other.measure).slurs[(size_t) other.staff][(size_t) toSlot (other.beat)].reset();
@@ -2038,16 +2172,15 @@ std::vector<PedalSpan> Score::getPedals (int part) const
 {
     // Walking through the marks in order: down starts one, up ends it, and another down without
     // an up in between ends it too.
-    const auto slotsPerMeasure = getSlotsPerMeasure();
     std::vector<PedalSpan> spans;
     auto down = false;
 
-    for (int measure = 0; measure < getNumMeasures(); ++measure)
+    for (int measure = 0, measureStart = 0; measure < getNumMeasures(); measureStart += getSlotsPerMeasure (measure), ++measure)
     {
-        for (int slot = 0; slot < slotsPerMeasure; ++slot)
+        for (int slot = 0; slot < getSlotsPerMeasure (measure); ++slot)
         {
             const auto marks = getMeasure (part, measure).pedalMarks[(size_t) slot];
-            const auto at = toBeats (measure * slotsPerMeasure + slot);
+            const auto at = toBeats (measureStart + slot);
 
             if ((marks & pedalUp) != 0 && down)
             {
@@ -2071,7 +2204,7 @@ std::vector<PedalSpan> Score::getPedals (int part) const
 
     if (down)
     {
-        spans.back().end = toBeats (getNumMeasures() * slotsPerMeasure);
+        spans.back().end = toBeats (getMeasureStartSlot (getNumMeasures()));
         spans.back().lifted = false;
     }
 
@@ -2080,16 +2213,21 @@ std::vector<PedalSpan> Score::getPedals (int part) const
 
 void Score::setPedals (int part, const std::vector<PedalSpan>& spans)
 {
-    const auto slotsPerMeasure = getSlotsPerMeasure();
-    const auto scoreEnd = getNumMeasures() * slotsPerMeasure;
+    const auto scoreEnd = getMeasureStartSlot (getNumMeasures());
 
-    for (auto& measure : parts[(size_t) part].measures)
-        std::fill (measure.pedalMarks.begin(), measure.pedalMarks.begin() + slotsPerMeasure, (juce::uint8) 0);
+    for (int measure = 0; measure < getNumMeasures(); ++measure)
+    {
+        auto& marks = getMeasure (part, measure).pedalMarks;
+        std::fill (marks.begin(), marks.begin() + getSlotsPerMeasure (measure), (juce::uint8) 0);
+    }
 
     const auto mark = [&] (double beats, juce::uint8 what)
     {
         if (const auto at = toSlot (beats); juce::isPositiveAndBelow (at, scoreEnd))
-            getMeasure (part, at / slotsPerMeasure).pedalMarks[(size_t) (at % slotsPerMeasure)] |= what;
+        {
+            const auto [measure, slot] = findMeasureSlot (at);
+            getMeasure (part, measure).pedalMarks[(size_t) slot] |= what;
+        }
     };
 
     for (const auto& span : spans)
@@ -2106,8 +2244,7 @@ void Score::setPedals (int part, const std::vector<PedalSpan>& spans)
 int Score::getVelocity (int part, int measure, double beat) const
 {
     // Everything's counted in 64ths from the start of the score, up to the point asked about.
-    const auto slotsPerMeasure = getSlotsPerMeasure();
-    const auto point = measure * slotsPerMeasure + juce::jmin (toSlot (beat), slotsPerMeasure);
+    const auto point = getMeasureStartSlot (measure) + juce::jmin (toSlot (beat), getSlotsPerMeasure (measure));
     auto velocity = (double) music::unmarkedVelocity;
 
     /** The hairpin under way: where it ends, and where it's going from, and to, if it has a dynamic to aim for */
@@ -2130,10 +2267,12 @@ int Score::getVelocity (int part, int measure, double beat) const
     {
         under.target.reset();
 
-        for (auto position = under.from + 1; position < getNumMeasures() * slotsPerMeasure; ++position)
+        auto [m, firstSlot] = findMeasureSlot (under.from + 1);
+
+        for (auto position = under.from + 1; m < getNumMeasures(); ++m, firstSlot = 0)
+        for (auto slot = (size_t) firstSlot; slot < (size_t) getSlotsPerMeasure (m); ++slot, ++position)
         {
-            const auto& marks = getMeasure (part, position / slotsPerMeasure);
-            const auto slot = (size_t) (position % slotsPerMeasure);
+            const auto& marks = getMeasure (part, m);
 
             if (const auto& dynamic = marks.dynamics[slot])
             {
@@ -2171,11 +2310,11 @@ int Score::getVelocity (int part, int measure, double beat) const
             hairpin.reset();
     };
 
-    for (int m = 0; m <= measure && m < getNumMeasures(); ++m)
+    for (int m = 0, measureStart = 0; m <= measure && m < getNumMeasures(); measureStart += getSlotsPerMeasure (m), ++m)
     {
-        for (int slot = 0; slot < slotsPerMeasure && m * slotsPerMeasure + slot <= point; ++slot)
+        for (int slot = 0; slot < getSlotsPerMeasure (m) && measureStart + slot <= point; ++slot)
         {
-            const auto position = m * slotsPerMeasure + slot;
+            const auto position = measureStart + slot;
             const auto& marks = getMeasure (part, m);
             const auto& dynamic = marks.dynamics[(size_t) slot];
             const auto& start = marks.hairpins[(size_t) slot];
@@ -2211,55 +2350,55 @@ const MeasureChord* Score::getChord (int part, int measure, int index) const
 {
     const auto& target = getMeasure (part, measure);
 
-    if (! juce::isPositiveAndBelow (index, getNumChords (target)))
+    if (! juce::isPositiveAndBelow (index, getNumChords (target, measure)))
         return nullptr;
 
     const auto& chord = target.getChord (index);
     return chord.has_value() ? &*chord : nullptr;
 }
 
-bool Score::canDivide (int division) const noexcept
+bool Score::canDivide (int division, int measure) const noexcept
 {
-    return division == 1 || (division == 2 && beatsPerMeasure % 2 == 0) || (division == 3 && beatsPerMeasure == 3)
-        || (division == 4 && beatsPerMeasure == 4);
+    const auto beats = getBeatsPerMeasure (measure);
+    return division == 1 || (division == 2 && beats % 2 == 0) || (division == 3 && beats == 3) || (division == 4 && beats == 4);
 }
 
-int Score::getDivision (const MeasureChord& chord) const noexcept
+int Score::getDivision (const MeasureChord& chord, int measure) const noexcept
 {
-    return canDivide (chord.style.division) ? chord.style.division : 1;
+    return canDivide (chord.style.division, measure) ? chord.style.division : 1;
 }
 
-int Score::getNumChords (const Measure& measure) const noexcept
+int Score::getNumChords (const Measure& target, int measure) const noexcept
 {
-    return measure.chord.has_value() ? getDivision (*measure.chord) : 1;
+    return target.chord.has_value() ? getDivision (*target.chord, measure) : 1;
 }
 
 int Score::getNumChords (int part, int measure) const
 {
-    return getNumChords (getMeasure (part, measure));
+    return getNumChords (getMeasure (part, measure), measure);
 }
 
 int Score::getChordIndexAt (int part, int measure, double beat) const
 {
     const auto numChords = getNumChords (part, measure);
-    return juce::jlimit (0, numChords - 1, toSlot (beat) / (getSlotsPerMeasure() / numChords));
+    return juce::jlimit (0, numChords - 1, toSlot (beat) / (getSlotsPerMeasure (measure) / numChords));
 }
 
-int Score::getChordSlots (const MeasureChord& chord) const
+int Score::getChordSlots (const MeasureChord& chord, int measure) const
 {
-    return getSlotsPerMeasure() / getDivision (chord);
+    return getSlotsPerMeasure (measure) / getDivision (chord, measure);
 }
 
 void Score::setChord (int part, int measure, std::optional<MeasureChord> chord, int index)
 {
     auto& target = getMeasure (part, measure);
     target.getChord (index) = std::move (chord);
-    tidyChord (target);
+    tidyMeasureChords (target, measure);
     pruneTies();
     sendSynchronousChangeMessage();
 }
 
-std::vector<Score::PlacedChord> Score::placeChords (const std::vector<MeasureChord>& chords, const std::vector<int>& chordMeasures,
+std::vector<Score::PlacedChord> Score::placeChords (int firstMeasure, const std::vector<MeasureChord>& chords, const std::vector<int>& chordMeasures,
                                                     const std::vector<int>& chordPositions, int& length) const
 {
     std::vector<PlacedChord> placed;
@@ -2272,10 +2411,13 @@ std::vector<Score::PlacedChord> Score::placeChords (const std::vector<MeasureCho
         const auto division = chord.style.division;
         const auto position = i < chordPositions.size() ? chordPositions[i] : 0;
 
-        if (chord.style.isDivided() && canDivide (division) && ! chord.style.rhythm.has_value() && juce::isPositiveAndBelow (position, division))
+        // On in the same measure while it's a later part of it
+        const auto sameMeasure = group.has_value() && group->first == division && position > group->second;
+
+        if (chord.style.isDivided() && canDivide (division, firstMeasure + (sameMeasure ? length - 1 : length)) && ! chord.style.rhythm.has_value()
+            && juce::isPositiveAndBelow (position, division))
         {
-            // On in the same measure while it's a later part of it
-            if (! (group.has_value() && group->first == division && position > group->second))
+            if (! sameMeasure)
                 ++length;
 
             placed.push_back ({ length - 1, 1, position });
@@ -2284,9 +2426,9 @@ std::vector<Score::PlacedChord> Score::placeChords (const std::vector<MeasureCho
         }
 
         group.reset();
-        const auto numMeasures = getChordMeasures (chord, chordMeasures, i);
+        const auto numMeasures = getChordMeasures (chord, firstMeasure + length, chordMeasures, i);
         placed.push_back ({ length, numMeasures, std::nullopt });
-        length += juce::jmax (numMeasures, getRhythmMeasureCount (chord), chord.style.measures);
+        length += juce::jmax (numMeasures, getRhythmMeasureCount (chord, firstMeasure + length), chord.style.measures);
     }
 
     return placed;
@@ -2299,7 +2441,7 @@ void Score::setChords (int part, int firstMeasure, const std::vector<MeasureChor
         return;
 
     auto length = 0;
-    const auto placed = placeChords (chords, chordMeasures, chordPositions, length);
+    const auto placed = placeChords (firstMeasure, chords, chordMeasures, chordPositions, length);
     std::optional<int> groupMeasure;
 
     for (size_t i = 0; i < chords.size(); ++i)
@@ -2341,7 +2483,7 @@ void Score::setChords (int part, int firstMeasure, const std::vector<MeasureChor
         chord.rhythmMeasure = 0;
         chord.style.measures = 1;
         target.getChord (*placed[i].position) = chord;
-        tidyChord (target);
+        tidyMeasureChords (target, measure);
         untieOrphanedChord (part, measure + 1);
     }
 
@@ -2349,30 +2491,30 @@ void Score::setChords (int part, int firstMeasure, const std::vector<MeasureChor
     sendSynchronousChangeMessage();
 }
 
-int Score::getChordsLength (const std::vector<MeasureChord>& chords, const std::vector<int>& chordMeasures,
+int Score::getChordsLength (int firstMeasure, const std::vector<MeasureChord>& chords, const std::vector<int>& chordMeasures,
                             const std::vector<int>& chordPositions) const
 {
     auto length = 0;
-    placeChords (chords, chordMeasures, chordPositions, length);
+    placeChords (firstMeasure, chords, chordMeasures, chordPositions, length);
     return length;
 }
 
-int Score::getChordMeasures (const MeasureChord& chord, const std::vector<int>& chordMeasures, size_t index) const
+int Score::getChordMeasures (const MeasureChord& chord, int measure, const std::vector<int>& chordMeasures, size_t index) const
 {
     // One for each measure it was tied over, or with a rhythm, the rhythm's measures, so the
     // rhythm goes again for each of them.
     const auto tiedOver = index < chordMeasures.size() ? juce::jmax (1, chordMeasures[index]) : 1;
-    return tiedOver * getRhythmMeasureCount (chord);
+    return tiedOver * getRhythmMeasureCount (chord, measure);
 }
 
-int Score::getRhythmMeasureCount (const MeasureChord& chord) const
+int Score::getRhythmMeasureCount (const MeasureChord& chord, int measure) const
 {
-    return chord.style.rhythm.has_value() ? ::getRhythmMeasureCount (*chord.style.rhythm, getSlotsPerMeasure()) : 1;
+    return chord.style.rhythm.has_value() ? ::getRhythmMeasureCount (*chord.style.rhythm, getSlotsPerMeasure (measure)) : 1;
 }
 
 int Score::putChord (int part, int firstMeasure, const MeasureChord& chord, int numMeasures)
 {
-    const auto rhythmMeasures = getRhythmMeasureCount (chord);
+    const auto rhythmMeasures = getRhythmMeasureCount (chord, firstMeasure);
     const auto count = juce::jmax (numMeasures, rhythmMeasures, chord.style.measures);
 
     // A block chord with its note length left to its type, lasting the measure, is tied over
@@ -2398,7 +2540,7 @@ int Score::putChord (int part, int firstMeasure, const MeasureChord& chord, int 
         target.secondChord.reset();
         target.thirdChord.reset();
         target.fourthChord.reset();
-        tidyChord (target);
+        tidyMeasureChords (target, firstMeasure + i);
     }
 
     untieOrphanedChord (part, firstMeasure + count);
@@ -2416,7 +2558,7 @@ void Score::untieOrphanedChord (int part, int measure)
     if (chord.has_value() && chord->style.measures > 1)
     {
         chord->style.measures = 1;
-        tidyChord (getMeasure (part, measure));
+        tidyMeasureChords (getMeasure (part, measure), measure);
     }
 }
 
@@ -2460,7 +2602,7 @@ void Score::writeChord (int part, int firstMeasure, std::optional<MeasureChord> 
             else
                 slot = MeasureChord { {}, {}, withNotes->style, {}, {} };
 
-            tidyChord (here);
+            tidyMeasureChords (here, firstMeasure);
             untieOrphanedChord (part, firstMeasure + 1);
             return finished();
         }
@@ -2474,7 +2616,7 @@ void Score::writeChord (int part, int firstMeasure, std::optional<MeasureChord> 
                 for (int i = 0; i < parts; ++i)
                     here.getChord (i) = *chord;
 
-            tidyChord (here);
+            tidyMeasureChords (here, firstMeasure);
             return finished();
         }
 
@@ -2483,7 +2625,7 @@ void Score::writeChord (int part, int firstMeasure, std::optional<MeasureChord> 
         {
             here.clearChords();
             here.chord = *chord;
-            tidyChord (here);
+            tidyMeasureChords (here, firstMeasure);
             return finished();
         }
 
@@ -2508,7 +2650,7 @@ void Score::writeChord (int part, int firstMeasure, std::optional<MeasureChord> 
             auto& target = getMeasure (part, first + i);
             target.clearChords();
             target.chord = *chord;
-            tidyChord (target);
+            tidyMeasureChords (target, first + i);
         }
 
         untieOrphanedChord (part, first + oldCount);
@@ -2516,7 +2658,7 @@ void Score::writeChord (int part, int firstMeasure, std::optional<MeasureChord> 
     }
 
     const auto measures = wasTied ? oldCount : 1;
-    const auto newCount = ! chord.has_value() ? 0 : juce::jmax (measures, getRhythmMeasureCount (*chord), chord->style.measures);
+    const auto newCount = ! chord.has_value() ? 0 : juce::jmax (measures, getRhythmMeasureCount (*chord, first), chord->style.measures);
 
     // One lasting two measures chosen to last one leaves the second with the same chord, a
     // chord of its own. Otherwise the measures it no longer takes are left without it.
@@ -2529,7 +2671,7 @@ void Score::writeChord (int part, int firstMeasure, std::optional<MeasureChord> 
             target.chord = *chord;
             target.chord->tiedToNext = false;
             target.chord->rhythmMeasure = 0;
-            tidyChord (target);
+            tidyMeasureChords (target, first + i);
         }
         else
         {
@@ -2569,7 +2711,7 @@ std::vector<int> Score::getChordsReplacedBy (int part, int measure, int index, c
 
         const auto& target = getMeasure (part, m);
 
-        for (int i = 0; i < getNumChords (target); ++i)
+        for (int i = 0; i < getNumChords (target, m); ++i)
             if (i != skipIndex && isOther (target.getChord (i)) && (measures.empty() || measures.back() != m))
                 measures.push_back (m);
     };
@@ -2577,7 +2719,7 @@ std::vector<int> Score::getChordsReplacedBy (int part, int measure, int index, c
     if (chord.style.isDivided())
         return measures;
 
-    const auto rhythmMeasures = chord.style.rhythm.has_value() ? ::getRhythmMeasureCount (*chord.style.rhythm, getSlotsPerMeasure()) : 1;
+    const auto rhythmMeasures = getRhythmMeasureCount (chord, measure);
     const auto newCount = juce::jmax (rhythmMeasures, chord.style.measures);
 
     // From one of several in its measure, the others, and the measures after it now takes
@@ -2637,7 +2779,7 @@ std::pair<int, int> Score::getChordSpan (int part, int measure, int index) const
 
     // From its first, as far as each measure has it, the next of its rhythm's measures
     const auto first = measure - chord->rhythmMeasure;
-    const auto wanted = getRhythmMeasureCount (*chord);
+    const auto wanted = getRhythmMeasureCount (*chord, first);
     auto count = 0;
 
     for (; count < wanted && first + count < getNumMeasures(); ++count)
@@ -2695,7 +2837,7 @@ void Score::replaceChordWithNotes (int part, int measure, const std::vector<Note
     {
         const auto slot = toSlot (note.beat);
 
-        if (! juce::isPositiveAndBelow (slot, getSlotsPerMeasure()))
+        if (! juce::isPositiveAndBelow (slot, getSlotsPerMeasure (measure)))
             continue;
 
         const auto lane = getLane (note.staff, note.voice);
@@ -2704,7 +2846,7 @@ void Score::replaceChordWithNotes (int part, int measure, const std::vector<Note
         if (std::find (pitches.begin(), pitches.end(), note.pitch) == pitches.end())
             pitches.insert (std::lower_bound (pitches.begin(), pitches.end(), note.pitch, comesBefore), note.pitch);
 
-        target.lengths[lane][(size_t) slot] = fitNoteLength (toSlot (note.length), getSlotsPerMeasure() - slot);
+        target.lengths[lane][(size_t) slot] = fitNoteLength (toSlot (note.length), getSlotsPerMeasure (measure) - slot);
         target.staccato[lane][(size_t) slot] = note.staccato;
     }
 
@@ -2712,9 +2854,9 @@ void Score::replaceChordWithNotes (int part, int measure, const std::vector<Note
     sendSynchronousChangeMessage();
 }
 
-int Score::getChordNoteLength (const MeasureChord& chord) const
+int Score::getChordNoteLength (const MeasureChord& chord, int measure) const
 {
-    const auto measureLength = getChordSlots (chord);
+    const auto measureLength = getChordSlots (chord, measure);
 
     if (chord.style.noteLength.has_value())
         return fitNoteLength (*chord.style.noteLength, measureLength);
@@ -2754,7 +2896,7 @@ bool Score::chordUsesStaff (int part, int measure, Staff staff) const
     const auto& target = getMeasure (part, measure);
     const auto alternate = getAlternateStaff (part) != music::AlternateStaff::none;
 
-    for (int index = 0; index < getNumChords (target); ++index)
+    for (int index = 0; index < getNumChords (target, measure); ++index)
         if (const auto& chord = target.getChord (index); chord.has_value() && chord->hasNotes() && (chord->style.staff == staff || alternate))
             return true;
 
@@ -2765,7 +2907,7 @@ void Score::toggleChordNote (int part, int measure, int midiNote, const ChordSty
 {
     // A chord in several measures, as its rhythm takes, changes in all of them.
     auto& target = getMeasure (part, measure);
-    index = juce::jlimit (0, getNumChords (target) - 1, index);
+    index = juce::jlimit (0, getNumChords (target, measure) - 1, index);
     const auto [first, count] = getChordSpan (part, measure, index);
     auto& slot = target.getChord (index);
 
@@ -2777,7 +2919,7 @@ void Score::toggleChordNote (int part, int measure, int midiNote, const ChordSty
         slot->style.staff = styleForNewChord.staff;
 
     toggleChordNote (*slot, midiNote);
-    tidyChord (target);
+    tidyMeasureChords (target, measure);
 
     for (auto other = first; other < first + count; ++other)
     {
@@ -2788,7 +2930,7 @@ void Score::toggleChordNote (int part, int measure, int midiNote, const ChordSty
         sharing.chord->spec = target.chord->spec;
         sharing.chord->keyboardNotes = target.chord->keyboardNotes;
         sharing.chord->movedNotes.clear();
-        tidyChord (sharing);
+        tidyMeasureChords (sharing, other);
     }
 
     pruneTies();
@@ -2816,7 +2958,7 @@ void Score::toggleChordNote (MeasureChord& chord, int midiNote) const
 void Score::toggleAlternateNote (int part, int measure, const music::KeyboardNote& note, int index)
 {
     auto& target = getMeasure (part, measure);
-    index = juce::jlimit (0, getNumChords (target) - 1, index);
+    index = juce::jlimit (0, getNumChords (target, measure) - 1, index);
     const auto span = getChordSpan (part, measure, index);
     auto& slot = target.getChord (index);
 
@@ -2876,14 +3018,14 @@ void Score::reshuffle (int part, int measure, int index)
     if (target.getChord (index).has_value())
         target.getChord (index)->movedNotes.clear();
 
-    tidyChord (target, index);
+    tidyMeasureChords (target, first, index);
 
     for (auto other = first + 1; other < first + count; ++other)
     {
         auto& sharing = getMeasure (part, other);
         sharing.chord->randomOrder = target.chord->randomOrder;
         sharing.chord->movedNotes.clear();
-        tidyChord (sharing);
+        tidyMeasureChords (sharing, other);
     }
 
     sendSynchronousChangeMessage();
@@ -2918,7 +3060,7 @@ bool Score::isMeasureEmpty (int measure) const
             return false;
 
         for (const auto& staff : target.notes)
-            for (int slot = 0; slot < getSlotsPerMeasure(); ++slot)
+            for (int slot = 0; slot < getSlotsPerMeasure (measure); ++slot)
                 if (! staff[(size_t) slot].empty())
                     return false;
 
@@ -2939,7 +3081,7 @@ bool Score::hasSecondVoice (int part, Staff staff, int measure) const
     const auto& target = getMeasure (part, measure);
     const auto lane = getLane (staff, 1);
 
-    for (int slot = 0; slot < getSlotsPerMeasure(); ++slot)
+    for (int slot = 0; slot < getSlotsPerMeasure (measure); ++slot)
         if (! target.notes[lane][(size_t) slot].empty() || target.rests[lane][(size_t) slot] > 0)
             return true;
 
@@ -2962,7 +3104,7 @@ namespace
 Score::VoiceChoice Score::chooseVoice (int part, Staff staff, int measure, double beat, double length, Adding adding,
                                        std::optional<music::Pitch> pitch, bool asPlayed) const
 {
-    const auto slots = getSlotsPerMeasure();
+    const auto slots = getSlotsPerMeasure (measure);
     const auto slot = toSlot (beat);
 
     if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (measure, getNumMeasures())
@@ -3085,7 +3227,7 @@ void Score::moveFirstVoiceDown (int part, Staff staff, int measure, int from, in
     auto& target = getMeasure (part, measure);
     const auto lane = getLane (staff, 0);
 
-    for (int slot = 0; slot < juce::jmin (to, getSlotsPerMeasure()); ++slot)
+    for (int slot = 0; slot < juce::jmin (to, getSlotsPerMeasure (measure)); ++slot)
     {
         const auto& notes = target.notes[lane][(size_t) slot];
         const auto& tuplet = target.tuplets[lane][(size_t) slot];
@@ -3149,12 +3291,11 @@ std::optional<int> Score::addTupletInItsVoice (Tuplet tuplet)
 
 void Score::tidyVoices()
 {
-    const auto slots = getSlotsPerMeasure();
-
     for (int part = 0; part < getNumParts(); ++part)
         for (int measure = 0; measure < getNumMeasures(); ++measure)
             for (auto staff : { Staff::treble, Staff::bass })
             {
+                const auto slots = getSlotsPerMeasure (measure);
                 auto& target = getMeasure (part, measure);
                 const auto firstLane = getLane (staff, 0), secondLane = getLane (staff, 1);
 
@@ -3264,14 +3405,14 @@ void Score::copyChords (int fromPart, int toPart)
             if (chord->has_value() && from.alternateStaff != to.alternateStaff)
                 (*chord)->alternateNotes.reset();
 
-        tidyChord (measure);
+        tidyMeasureChords (measure, (int) m);
     }
 
     pruneTies();
     sendSynchronousChangeMessage();
 }
 
-void Score::tidyChord (Measure& measure, int reshuffleIndex)
+void Score::tidyMeasureChords (Measure& measure, int measureIndex, int reshuffleIndex)
 {
     // A chord lasting half, a third or a quarter of the measure has others after it, each on
     // its own staff, and a later one has a first, with rests if it has nothing else.
@@ -3308,15 +3449,15 @@ void Score::tidyChord (Measure& measure, int reshuffleIndex)
     // The chords replace the quarter notes on their staff. The ones on the alternate staff are
     // only hidden, since the alternate staff can be turned off for a whole part at once. Ones
     // kept for a time signature they fit don't.
-    for (int index = 0; index < getNumChords (measure); ++index)
+    for (int index = 0; index < getNumChords (measure, measureIndex); ++index)
         if (const auto& chord = measure.getChord (index); chord.has_value() && chord->hasNotes())
             measure.clearNotes (chord->style.staff);
 
     for (int index = 0; index < division; ++index)
-        tidyOneChord (*measure.getChord (index), reshuffleIndex == index);
+        tidyOneChord (*measure.getChord (index), measureIndex, reshuffleIndex == index);
 }
 
-void Score::tidyOneChord (MeasureChord& chord, bool reshuffleRandomOrder)
+void Score::tidyOneChord (MeasureChord& chord, int measure, bool reshuffleRandomOrder)
 {
     if (! chord.hasNotes())
         return;
@@ -3345,8 +3486,8 @@ void Score::tidyOneChord (MeasureChord& chord, bool reshuffleRandomOrder)
     if (! chord.style.canTieOver())
         chord.tiedToNext = false;
 
-    const auto numWritten = rhythm != nullptr ? (int) layOutRhythm (rhythm->getHitsFor (chord.style.staff), getSlotsPerMeasure(), chord.rhythmMeasure).size()
-                                              : juce::jmax (1, getChordSlots (chord) / getChordNoteLength (chord));
+    const auto numWritten = rhythm != nullptr ? (int) layOutRhythm (rhythm->getHitsFor (chord.style.staff), getSlotsPerMeasure (measure), chord.rhythmMeasure).size()
+                                              : juce::jmax (1, getChordSlots (chord, measure) / getChordNoteLength (chord, measure));
 
     if (! music::isMelodic (chord.style.type) || (int) chord.movedNotes.size() != numWritten)
         chord.movedNotes.clear();
@@ -3408,7 +3549,8 @@ namespace
     // 32: slurs
     // 33: rit. and a tempo
     // 34: fermatas
-    constexpr int formatVersion = 34;
+    // 35: changes of time signature
+    constexpr int formatVersion = 35;
 
     juce::var notesToJSON (const std::vector<music::KeyboardNote>& notes)
     {
@@ -3653,7 +3795,7 @@ void Score::clear()
     repeats.assign (initialMeasures, {});
     keyIndex = 0;
     minor = false;
-    beatsPerMeasure = 4;
+    openingBeatsPerMeasure = 4;
     beatsPerMinute = 120.0;
     name = {};
     sendSynchronousChangeMessage();
@@ -3666,7 +3808,7 @@ juce::var Score::toJSON (bool withPartIds) const
     root->setProperty ("version", formatVersion);
     root->setProperty ("key", keyIndex);
     root->setProperty ("minor", minor);
-    root->setProperty ("beatsPerMeasure", beatsPerMeasure);
+    root->setProperty ("beatsPerMeasure", openingBeatsPerMeasure);
     root->setProperty ("beatsPerMinute", beatsPerMinute);
 
     // The page's name, if it has one
@@ -3714,6 +3856,18 @@ juce::var Score::toJSON (bool withPartIds) const
 
         if (! marks.isEmpty())
             root->setProperty (key, marks);
+    }
+
+    // The changes of time signature, as [measure, beats], if there are any
+    if (hasTimeSignatureChanges())
+    {
+        juce::Array<juce::var> changes;
+
+        for (int measure = 1; measure < (int) repeats.size(); ++measure)
+            if (const auto beats = getTimeSignatureChange (measure))
+                changes.add (juce::Array<juce::var> { measure, *beats });
+
+        root->setProperty ("timeSignatures", changes);
     }
 
     // A measure's chord, or one of its halves'
@@ -4362,7 +4516,7 @@ juce::Result Score::loadJSON (const juce::var& json)
                 for (auto* chord : measure.getChords())
                     if (chord->has_value() && ! (*chord)->spec.isEmpty())
                         (*chord)->spec.degree = ((*chord)->spec.degree + 2) % 7;
-    beatsPerMeasure = readInt (json.getProperty ("beatsPerMeasure", {}), 2, maxBeatsPerMeasure, 4);
+    openingBeatsPerMeasure = readInt (json.getProperty ("beatsPerMeasure", {}), 2, maxBeatsPerMeasure, 4);
 
     const auto tempo = (double) json.getProperty ("beatsPerMinute", 120.0);
     beatsPerMinute = tempo >= minBeatsPerMinute && tempo <= maxBeatsPerMinute ? tempo : 120.0;
@@ -4392,11 +4546,14 @@ juce::Result Score::loadJSON (const juce::var& json)
                     (kind == music::Tempo::ritardando ? repeats[(size_t) measure].ritardando : repeats[(size_t) measure].aTempo)
                         = readInt (item[1], 0, maxSlotsPerMeasure - 1, -1);
 
-    // A saved random order is kept if it still fits its chord, and made again if not.
-    for (auto& part : parts)
-        for (auto& measure : part.measures)
-            tidyChord (measure);
+    // Changes of time signature, from version 35
+    if (const auto* list = json.getProperty ("timeSignatures", {}).getArray())
+        for (const auto& item : *list)
+            if (const auto measure = readInt (item[0], 1, getNumMeasures() - 1, -1); measure >= 1)
+                repeats[(size_t) measure].beatsPerMeasure = readInt (item[1], 2, maxBeatsPerMeasure, 0);
 
+    // A saved random order is kept if it still fits its chord, and made again if not.
+    tidyTimeSignatures();
     pruneTies();
     sendSynchronousChangeMessage();
     return juce::Result::ok();

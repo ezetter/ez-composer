@@ -556,13 +556,56 @@ public:
     */
     void setMinor (bool);
 
-    /** The number of quarter-note beats in a measure: 2, 3 or 4. */
-    int getBeatsPerMeasure() const noexcept { return beatsPerMeasure; }
+    /** The time signature the score starts in: the number of quarter-note beats in its first
+        measure, 2, 3 or 4.
+    */
+    int getOpeningBeatsPerMeasure() const noexcept { return openingBeatsPerMeasure; }
 
-    /** Changes the time signature. Notes on beats that no longer fit are kept, and come back if
+    /** Changes the time signature the score starts in, which lasts until a change of time
+        signature, if there is one. Notes on beats that no longer fit are kept, and come back if
         the measures grow again.
     */
     void setBeatsPerMeasure (int);
+
+    /** The number of quarter-note beats in a measure: 2, 3 or 4, by the time signature it's in,
+        the opening one's, or the last change's at or before it. Past the end, the last measure's.
+    */
+    int getBeatsPerMeasure (int measure) const noexcept;
+    int getSlotsPerMeasure (int measure) const noexcept { return getBeatsPerMeasure (measure) * slotsPerBeat; }
+
+    /** The time signature a measure changes to as it starts, if it does: its number of beats.
+        The first measure's is the opening time signature, never a change.
+    */
+    std::optional<int> getTimeSignatureChange (int measure) const noexcept;
+
+    /** Changes the time signature from a measure on, to the next change, or takes the change
+        out, the measure going back to the time signature before it. Changing the first measure's
+        changes the opening time signature. A change to the time signature already in force is
+        taken out, as it wouldn't change anything. Notes on beats that no longer fit are kept, as
+        with setBeatsPerMeasure().
+    */
+    void setTimeSignatureChange (int measure, std::optional<int> beats);
+
+    /** Whether the time signature changes anywhere after the first measure. */
+    bool hasTimeSignatureChanges() const noexcept;
+
+    /** The beat, counted from the start of the score, a measure starts on; past the end, as if
+        the measures went on in the last one's time signature.
+    */
+    int getMeasureStart (int measure) const noexcept;
+    int getMeasureStartSlot (int measure) const noexcept { return getMeasureStart (measure) * slotsPerBeat; }
+
+    /** The number of beats in the score, from the start of the first measure to the end of the last. */
+    int getTotalBeats() const noexcept { return getMeasureStart (getNumMeasures()); }
+
+    /** The measure a beat, counted from the start of the score, is in, and how far into it it
+        is. Before the start, it's the first measure; past the end, it carries on as
+        getMeasureStart() does.
+    */
+    std::pair<int, double> findMeasure (double scoreBeat) const noexcept;
+
+    /** As findMeasure(), for a 64th counted from the start: the measure, and the 64th in it. */
+    std::pair<int, int> findMeasureSlot (int scoreSlot) const noexcept;
 
     /** The tempo, in quarter notes per minute. */
     double getBeatsPerMinute() const noexcept { return beatsPerMinute; }
@@ -578,9 +621,6 @@ public:
         staff in a chord's measure are hidden rather than lost, and come back with None.
     */
     void setAlternateStaff (int part, music::AlternateStaff);
-
-    /** How long a measure lasts when it plays, at the tempo. */
-    double getSecondsPerMeasure() const noexcept { return beatsPerMeasure * 60.0 / beatsPerMinute; }
 
     //==============================================================================
     /** How many parts there are: always at least one. */
@@ -1004,23 +1044,23 @@ public:
     /** How many chords share a measure with one dividing it so in the time signature: its
         division, or 1, if they don't fit
     */
-    int getDivision (const MeasureChord&) const noexcept;
+    int getDivision (const MeasureChord&, int measure) const noexcept;
 
     /** Whether measures can be divided into so many chords in the time signature: halves in 2/4
         and 4/4, thirds in 3/4
     */
-    bool canDivide (int division) const noexcept;
+    bool canDivide (int division, int measure) const noexcept;
 
     /** Which of a measure's chords is playing at a beat: 0 for the first, 1 for the second... */
     int getChordIndexAt (int part, int measure, double beat) const;
 
     /** How long a chord lasts in its measure, in 64ths: all of it, half or a third. */
-    int getChordSlots (const MeasureChord&) const;
+    int getChordSlots (const MeasureChord&, int measure) const;
 
     /** Where one of a measure's chords starts, in 64ths from the start of the measure, of so
         many sharing it
     */
-    int getChordStart (int index, int numChords) const noexcept { return index * getSlotsPerMeasure() / juce::jmax (1, numChords); }
+    int getChordStart (int measure, int index, int numChords) const noexcept { return index * getSlotsPerMeasure (measure) / juce::jmax (1, numChords); }
 
     /** Sets or removes a measure's chord, or one of its two halves'. A chord with notes replaces
         the quarter notes on its staff, and hides the ones on the alternate staff, if there is one.
@@ -1040,8 +1080,8 @@ public:
     void setChords (int part, int firstMeasure, const std::vector<MeasureChord>&,
                     const std::vector<int>& chordMeasures = {}, const std::vector<int>& chordPositions = {});
 
-    /** How many measures chords take, one after another, as setChords() writes them */
-    int getChordsLength (const std::vector<MeasureChord>&, const std::vector<int>& chordMeasures = {},
+    /** How many measures chords take, one after another, as setChords() writes them from a measure */
+    int getChordsLength (int firstMeasure, const std::vector<MeasureChord>&, const std::vector<int>& chordMeasures = {},
                          const std::vector<int>& chordPositions = {}) const;
 
     /** Sets the chord that starts in a measure, or in one of its halves, as the chord window
@@ -1096,7 +1136,7 @@ public:
         rolled chord lasts the chord, a measure or half of one, and the others' notes are
         quarters, or eighths or 16ths if there are too many notes for quarters to fit.
     */
-    int getChordNoteLength (const MeasureChord&) const;
+    int getChordNoteLength (const MeasureChord&, int measure) const;
 
     /** The notes and names a chord would have in this score's key, if it has any notes. */
     std::optional<music::Chord> getChordNotes (const MeasureChord&) const;
@@ -1336,6 +1376,7 @@ private:
         int ritardando = -1;        // the 64th of the measure a rit. is marked at, or -1
         int aTempo = -1;            // and an a tempo
         bool tempoResets = false;   // in a performance, whether the tempo goes back to the score's as the measure starts, as it went past a repeat sign
+        int beatsPerMeasure = 0;    // the time signature it changes to, as it starts, or 0
     };
 
     struct Part
@@ -1360,7 +1401,7 @@ private:
     /** How many measures setChords() puts a chord in, as the index'th of them: one, or its
         rhythm's measures if that's more, for each of the measures it was tied over.
     */
-    int getChordMeasures (const MeasureChord&, const std::vector<int>& chordMeasures, size_t index) const;
+    int getChordMeasures (const MeasureChord&, int measure, const std::vector<int>& chordMeasures, size_t index) const;
 
     /** Where setChords() puts each chord: how many measures from the first, and in how many, or
         for one in part of a measure, which part
@@ -1372,20 +1413,20 @@ private:
         std::optional<int> position;
     };
 
-    std::vector<PlacedChord> placeChords (const std::vector<MeasureChord>&, const std::vector<int>& chordMeasures,
+    std::vector<PlacedChord> placeChords (int firstMeasure, const std::vector<MeasureChord>&, const std::vector<int>& chordMeasures,
                                           const std::vector<int>& chordPositions, int& length) const;
 
     /** How many measures a chord takes in its rhythm, or one without one */
-    int getRhythmMeasureCount (const MeasureChord&) const;
+    int getRhythmMeasureCount (const MeasureChord&, int measure) const;
 
     /** How many of a measure's chords show in the time signature */
-    int getNumChords (const Measure&) const noexcept;
+    int getNumChords (const Measure&, int measure) const noexcept;
 
     /** Keeps a measure's chords as they can be: two halves or three thirds, each on its own staff, or one chord, and
         each as its type and length allow. One's Random order is made again, if it's asked for.
     */
-    void tidyChord (Measure&, int reshuffleIndex = -1);
-    void tidyOneChord (MeasureChord&, bool reshuffleRandomOrder);
+    void tidyMeasureChords (Measure&, int measure, int reshuffleIndex = -1);
+    void tidyOneChord (MeasureChord&, int measure, bool reshuffleRandomOrder);
 
     /** A measure's chord made to last a measure again, and not tied, when the measure before it
         that it was tied over from, or that it lasted two measures with, has another chord now.
@@ -1429,7 +1470,17 @@ private:
     */
     void tidyEndings();
 
-    int getSlotsPerMeasure() const noexcept { return beatsPerMeasure * slotsPerBeat; }
+    /** Takes out changes of time signature to the one already in force, and tidies each
+        measure's chords for its time signature. A change marked on the first measure becomes
+        the opening time signature.
+    */
+    void tidyTimeSignatures();
+
+    /** Marks every measure with its time signature, as a change, so each keeps it as measures
+        move, come and go; tidyTimeSignatures() takes the ones that change nothing out again.
+    */
+    void spellOutTimeSignatures();
+
     static int toSlot (double beat) { return (int) std::lround (beat * slotsPerBeat); }
     static double toBeats (int slots) { return (double) slots / slotsPerBeat; }
     std::optional<std::pair<int, int>> getFollowingSlot (int part, Staff, int measure, int slot, int voice = 0) const;
@@ -1445,7 +1496,7 @@ private:
     int nextPartId = 1;
     int keyIndex = 0;
     bool minor = false;
-    int beatsPerMeasure = 4;
+    int openingBeatsPerMeasure = 4;
     double beatsPerMinute = 120.0;
     juce::String name;
     juce::Random random;

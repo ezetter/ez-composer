@@ -45,6 +45,10 @@ namespace
                        ? juce::String ("rit. (ritardando): slowing down steadily, by a quarter each measure, until an a tempo or a repeat sign. Click a beat on the staves to mark it, or click one to remove it.")
                        : juce::String ("a tempo: back to the tempo set, after a rit. Click a beat on the staves to mark it, or click one to remove it.");
 
+        if (const auto* timeSignature = std::get_if<music::TimeSignature> (&marking))
+            return juce::String ((int) *timeSignature) + "/4: " + juce::String ((int) *timeSignature)
+                   + " quarter-note beats a measure, from the measure clicked to the next change, in every instrument. Click a measure to change to it there, or click a change to take it out.";
+
         if (std::holds_alternative<music::Fermata> (marking))
             return "Fermata: the note or rest under it is held half as long again, every instrument waiting for it. Click a note or rest to mark it, or click one to remove it.";
 
@@ -76,7 +80,10 @@ DynamicPicker::DynamicPicker()
                          : i == numDynamics + 6 ? music::Marking (music::Repeat::endings)
                          : i == numDynamics + 7 ? music::Marking (music::Fermata::fermata)
                          : i == numDynamics + 8 ? music::Marking (music::Tempo::ritardando)
-                                                : music::Marking (music::Tempo::aTempo);
+                         : i == numDynamics + 9 ? music::Marking (music::Tempo::aTempo)
+                         : i == numDynamics + 10 ? music::Marking (music::TimeSignature::twoFour)
+                         : i == numDynamics + 11 ? music::Marking (music::TimeSignature::threeFour)
+                                                 : music::Marking (music::TimeSignature::fourFour);
         auto& button = buttons[i];
         button = std::make_unique<MarkingButton> (glyphs, shown);
         button->setTooltip (describe (shown));
@@ -106,6 +113,7 @@ DynamicPicker::Group DynamicPicker::getGroup (const music::Marking& marking)
 {
     return std::holds_alternative<music::Repeat> (marking)                                                   ? Group::flow
          : std::holds_alternative<music::Tempo> (marking) || std::holds_alternative<music::Fermata> (marking) ? Group::tempo
+         : std::holds_alternative<music::TimeSignature> (marking)                                            ? Group::timeSignature
          : std::holds_alternative<music::Pedal> (marking)                                                    ? Group::pedal
                                                                                                              : Group::dynamics;
 }
@@ -223,6 +231,19 @@ void DynamicPicker::MarkingButton::paintButton (juce::Graphics& g, bool highligh
     {
         const auto glyphBounds = glyphs.getPath (Smufl::fermataAbove).getBounds();
         glyphs.draw (g, Smufl::fermataAbove, centre - glyphBounds.getCentre());
+        return;
+    }
+
+    // A time signature: its two numbers, one over the other
+    if (const auto* timeSignature = std::get_if<music::TimeSignature> (&marking))
+    {
+        for (auto [digit, dy] : { std::pair { (int) *timeSignature, -1.0f }, { 4, 1.0f } })
+        {
+            const auto glyph = (juce::juce_wchar) (Smufl::timeSig0 + digit);
+            const auto glyphBounds = glyphs.getPath (glyph).getBounds();
+            glyphs.draw (g, glyph, { centre.x - glyphBounds.getCentreX(), centre.y + dy * glyphStaffSpace - glyphBounds.getCentreY() });
+        }
+
         return;
     }
 

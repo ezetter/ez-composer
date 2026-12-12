@@ -5,7 +5,7 @@
 EraserButton::EraserButton()
     : juce::Button ("Eraser")
 {
-    setTooltip ("Eraser: drag over the score to take out notes, ties, dynamics, hairpins, slurs, pedal marks, repeats, endings, fermatas, rit. and a tempo");
+    setTooltip ("Eraser: drag over the score to take out notes, ties, dynamics, hairpins, slurs, pedal marks, repeats, endings, fermatas, rit. and a tempo, and changes of time signature");
     setWantsKeyboardFocus (false);
 }
 

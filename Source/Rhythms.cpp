@@ -28,13 +28,13 @@ namespace
 SavedRhythm getRhythm (const Score& score, int part, int firstMeasure, int numMeasures)
 {
     SavedRhythm rhythm;
-    rhythm.beatsPerMeasure = score.getBeatsPerMeasure();
+    rhythm.beatsPerMeasure = score.getBeatsPerMeasure (firstMeasure);
     rhythm.numMeasures = numMeasures;
-    const auto slotsPerMeasure = score.getBeatsPerMeasure() * Score::slotsPerBeat;
 
     for (int i = 0; i < numMeasures && firstMeasure + i < score.getNumMeasures(); ++i)
     {
         const auto content = getMeasureContent (score, part, firstMeasure + i);
+        const auto measureStart = score.getMeasureStartSlot (firstMeasure + i) - score.getMeasureStartSlot (firstMeasure);
 
         for (auto staff : { Staff::treble, Staff::bass })
         {
@@ -49,7 +49,7 @@ SavedRhythm getRhythm (const Score& score, int part, int firstMeasure, int numMe
                 if (const auto start = event.tupletStart)
                 {
                     if (juce::exactlyEqual (event.onset, *start))
-                        rhythm.staves[(size_t) staff].push_back ({ i * slotsPerMeasure + toSlots (*start),
+                        rhythm.staves[(size_t) staff].push_back ({ measureStart + toSlots (*start),
                                                                   Tuplet::getNormalCount (event.tupletNotes) * toSlots (getBeats (event.duration)),
                                                                   event.staccato, false, toSlots (getBeats (event.duration)), event.tupletNotes });
 
@@ -59,7 +59,7 @@ SavedRhythm getRhythm (const Score& score, int part, int firstMeasure, int numMe
                 // Tied on, if any of its notes is
                 const auto tied = std::any_of (written.tiedNotes.begin(), written.tiedNotes.end(),
                                                [&] (const auto& tie) { return juce::exactlyEqual (tie.first, event.onset); });
-                rhythm.staves[(size_t) staff].push_back ({ i * slotsPerMeasure + toSlots (event.onset), toSlots (getBeats (event.duration)),
+                rhythm.staves[(size_t) staff].push_back ({ measureStart + toSlots (event.onset), toSlots (getBeats (event.duration)),
                                                           event.staccato, tied });
             }
         }
@@ -71,7 +71,6 @@ SavedRhythm getRhythm (const Score& score, int part, int firstMeasure, int numMe
 std::vector<int> getRhythmLengthChoices (const Score& score, int part, int firstMeasure)
 {
     std::vector<int> choices;
-    const auto slotsPerMeasure = score.getBeatsPerMeasure() * Score::slotsPerBeat;
     auto anyNotes = false;
 
     for (auto measure = juce::jmax (0, firstMeasure); measure < score.getNumMeasures(); ++measure)
@@ -81,18 +80,17 @@ std::vector<int> getRhythmLengthChoices (const Score& score, int part, int first
         for (const auto& staff : content.staves)
             anyNotes = anyNotes || std::any_of (staff.events.begin(), staff.events.end(), [] (const StaffEvent& e) { return ! e.isRest(); });
 
-        if (anyNotes && ! isTiedOver (content, slotsPerMeasure))
+        if (anyNotes && ! isTiedOver (content, score.getSlotsPerMeasure (measure)))
             choices.push_back (measure - firstMeasure + 1);
     }
 
     return choices;
 }
 
-RhythmPlan planRhythm (const SavedRhythm& rhythm, int times, const Note& start, int beatsPerMeasure)
+RhythmPlan planRhythm (const SavedRhythm& rhythm, int times, const Note& start, const Score& score)
 {
     RhythmPlan plan;
-    const auto slotsPerMeasure = beatsPerMeasure * Score::slotsPerBeat;
-    const auto origin = start.measure * slotsPerMeasure + toSlots (start.beat);
+    const auto origin = score.getMeasureStartSlot (start.measure) + toSlots (start.beat);
     const auto bothStaves = rhythm.hasNotes (Staff::treble) && rhythm.hasNotes (Staff::bass);
     const auto length = rhythm.getLength();
     times = juce::jmax (1, times);
@@ -120,8 +118,8 @@ RhythmPlan planRhythm (const SavedRhythm& rhythm, int times, const Note& start, 
                 {
                     const auto at = origin + time * length + hit.onset;
 
-                    if (const auto slot = at % slotsPerMeasure; slot + hit.length <= slotsPerMeasure)
-                        plan.tuplets.push_back ({ staff, at / slotsPerMeasure, (double) slot / Score::slotsPerBeat, start.part,
+                    if (const auto [measure, slot] = score.findMeasureSlot (at); slot + hit.length <= score.getSlotsPerMeasure (measure))
+                        plan.tuplets.push_back ({ staff, measure, (double) slot / Score::slotsPerBeat, start.part,
                                                    (double) hit.tupletNoteLength / Score::slotsPerBeat,
                                                    std::vector<music::Pitch> ((size_t) hit.tupletNotes, pitch), hit.staccato });
 
@@ -134,10 +132,10 @@ RhythmPlan planRhythm (const SavedRhythm& rhythm, int times, const Note& start, 
 
                 while (left > 0)
                 {
-                    const auto slot = at % slotsPerMeasure;
-                    const auto piece = Score::fitNoteLength (left, slotsPerMeasure - slot);
+                    const auto [measure, slot] = score.findMeasureSlot (at);
+                    const auto piece = Score::fitNoteLength (left, score.getSlotsPerMeasure (measure) - slot);
                     const auto last = piece >= left;
-                    plan.notes.push_back ({ { staff, at / slotsPerMeasure, (double) slot / Score::slotsPerBeat, pitch, start.part,
+                    plan.notes.push_back ({ { staff, measure, (double) slot / Score::slotsPerBeat, pitch, start.part,
                                               (double) piece / Score::slotsPerBeat, last && hit.staccato },
                                             ! last || hit.tiedToNext });
                     at += piece;

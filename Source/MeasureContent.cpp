@@ -184,12 +184,12 @@ namespace
         in turn for each that starts afresh, the one before held on for each tied on, with rests
         between them. A measure the rhythm has no notes in has a whole rest.
     */
-    StaffContent getRhythmContent (const Score& score, const std::vector<RhythmNote>& notes, StaffContent::Source source,
+    StaffContent getRhythmContent (const Score& score, int measure, const std::vector<RhythmNote>& notes, StaffContent::Source source,
                                    const std::function<std::vector<music::Tone> (int attack)>& tonesFor, bool rolled)
     {
         StaffContent content;
         content.source = source;
-        const auto beats = score.getBeatsPerMeasure();
+        const auto beats = score.getBeatsPerMeasure (measure);
         const auto measureLength = beats * Score::slotsPerBeat;
 
         if (notes.empty())
@@ -243,15 +243,15 @@ namespace
     }
 
     /** A chord's notes, from one 64th of the measure for so many: the whole measure, or half of it. */
-    StaffContent getChordContent (const Score& score, const music::Chord& chord, const MeasureChord& measureChord, int from, int span)
+    StaffContent getChordContent (const Score& score, int measure, const music::Chord& chord, const MeasureChord& measureChord, int from, int span)
     {
         StaffContent content;
         content.source = StaffContent::Source::chord;
 
-        const auto beats = score.getBeatsPerMeasure();
+        const auto beats = score.getBeatsPerMeasure (measure);
         const auto measureLength = beats * Score::slotsPerBeat;
         const auto end = from + span;
-        const auto length = score.getChordNoteLength (measureChord);
+        const auto length = score.getChordNoteLength (measureChord, measure);
         const auto type = measureChord.style.type;
         const auto add = [&] (int slot, std::vector<music::Tone> tones, int slots, bool rolled)
         {
@@ -266,7 +266,7 @@ namespace
             const auto notes = layOutRhythm (hits, measureLength, measureChord.rhythmMeasure);
 
             if (! music::isMelodic (type))
-                return getRhythmContent (score, notes, StaffContent::Source::chord, [&] (int) { return chord.tones; }, type == music::ChordType::rolled);
+                return getRhythmContent (score, measure, notes, StaffContent::Source::chord, [&] (int) { return chord.tones; }, type == music::ChordType::rolled);
 
             // One note at a time, going round as the chord type has them, the next for each of the
             // rhythm's notes that starts afresh: an arpeggio up and down, or the random order
@@ -276,7 +276,7 @@ namespace
             if (sequence.empty())
                 sequence = chord.tones;
 
-            auto inRhythm = getRhythmContent (score, notes, StaffContent::Source::chord,
+            auto inRhythm = getRhythmContent (score, measure, notes, StaffContent::Source::chord,
                                               [&] (int attack) { return std::vector<music::Tone> { sequence[(size_t) (attack % (int) sequence.size())] }; }, false);
 
             // Unless its notes have been moved by hand to others of the chord's
@@ -357,7 +357,7 @@ namespace
     StaffContent getNotesContent (const Score& score, int part, Staff staff, int measure, const std::array<int, 7>& keyAlterations, int voice = 0)
     {
         // Notes start on 64th notes: on a beat, or a number of 64ths through one.
-        const auto beats = score.getBeatsPerMeasure();
+        const auto beats = score.getBeatsPerMeasure (measure);
         const auto slots = beats * Score::slotsPerBeat;
         const auto beatOf = [] (int slot) { return (double) slot / Score::slotsPerBeat; };
         StaffContent content;
@@ -585,8 +585,8 @@ MeasureContent getMeasureContent (const Score& score, int part, int measure)
     std::array<bool, 2> filled { false, false };
     const auto* firstChord = score.getChord (part, measure);
     const auto numChords = score.getNumChords (part, measure);
-    const auto measureLength = score.getBeatsPerMeasure() * Score::slotsPerBeat;
-    const auto beatsPerMeasure = score.getBeatsPerMeasure();
+    const auto measureLength = score.getSlotsPerMeasure (measure);
+    const auto beatsPerMeasure = score.getBeatsPerMeasure (measure);
 
     // The measure's chord, or its two halves', each half's on its own, each on its own staff,
     // with rests in a half without notes
@@ -622,13 +622,13 @@ MeasureContent getMeasureContent (const Score& score, int part, int measure)
 
             for (int index = 1; index < numChords; ++index)
                 if (sourceIn (index) != sourceIn (index - 1))
-                    staffContent.laterSources.push_back ({ (double) score.getChordStart (index, numChords) / Score::slotsPerBeat, sourceIn (index) });
+                    staffContent.laterSources.push_back ({ (double) score.getChordStart (measure, index, numChords) / Score::slotsPerBeat, sourceIn (index) });
         }
 
         for (int index = 0; index < numChords; ++index)
         {
             const auto& measureChord = *score.getChord (part, measure, index);
-            const auto from = score.getChordStart (index, numChords);
+            const auto from = score.getChordStart (measure, index, numChords);
             const auto span = measureLength / numChords;
             const auto onset = (double) from / Score::slotsPerBeat;
             const auto beats = (double) span / Score::slotsPerBeat;
@@ -650,7 +650,7 @@ MeasureContent getMeasureContent (const Score& score, int part, int measure)
             const auto& chord = *notes[(size_t) index];
             content.chords.push_back ({ chord, measureChord.style, onset, beats, index });
 
-            const auto chordContent = getChordContent (score, chord, measureChord, from, span);
+            const auto chordContent = getChordContent (score, measure, chord, measureChord, from, span);
             written.events.insert (written.events.end(), chordContent.events.begin(), chordContent.events.end());
             written.tiedNotes.insert (written.tiedNotes.end(), chordContent.tiedNotes.begin(), chordContent.tiedNotes.end());
 
@@ -668,7 +668,7 @@ MeasureContent getMeasureContent (const Score& score, int part, int measure)
 
             if (! tones.empty() && rhythm.has_value() && rhythm->hasNotes (otherStaff) && rhythm->hasNotes (chordStaff))
             {
-                alternate = getRhythmContent (score, layOutRhythm (rhythm->staves[(size_t) otherStaff], measureLength, measureChord.rhythmMeasure),
+                alternate = getRhythmContent (score, measure, layOutRhythm (rhythm->staves[(size_t) otherStaff], measureLength, measureChord.rhythmMeasure),
                                               StaffContent::Source::alternate, [&] (int) { return tones; }, rolled);
             }
             else if (! tones.empty())
