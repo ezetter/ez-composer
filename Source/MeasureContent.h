@@ -19,6 +19,8 @@ struct StaffEvent
     std::optional<double> tupletStart; // for one of a tuplet's notes, when the tuplet starts, in beats
     int tupletNotes = 0;                // and how many notes it has
     bool writtenRest = false;           // a rest written in, rather than one filling a gap between notes
+    bool tenuto = false;                // held a little longer and louder, with a line over or under it
+    bool accent = false;                // played a dynamic louder, with a wedge over or under it
 
     bool isRest() const noexcept { return tones.empty(); }
 

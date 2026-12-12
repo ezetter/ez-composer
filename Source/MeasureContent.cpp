@@ -429,6 +429,8 @@ namespace
                 const auto length = Score::fitNoteLength (added, slots - slot);
                 StaffEvent event { onset, getDurationForBeats (beatOf (length)), {}, false, false,
                                    score.isStaccato (part, staff, measure, onset, voice) };
+                event.tenuto = score.hasArticulation (part, staff, measure, onset, voice, music::Articulation::tenuto);
+                event.accent = score.hasArticulation (part, staff, measure, onset, voice, music::Articulation::accent);
 
                 for (const auto& pitch : score.getNotes (part, staff, measure, onset, voice))
                 {

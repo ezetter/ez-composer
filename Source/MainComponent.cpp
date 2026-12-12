@@ -600,12 +600,13 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse)
     // Which notation controls show, as last time: the box's ids are the groups', from 1.
     notationGroupBox.addItem ("Notes", (int) NotationGroup::notes + 1);
     notationGroupBox.addItem ("Rests", (int) NotationGroup::rests + 1);
+    notationGroupBox.addItem ("Articulation", (int) NotationGroup::articulation + 1);
     notationGroupBox.addItem ("Dynamics", (int) NotationGroup::dynamics + 1);
     notationGroupBox.addItem ("Flow", (int) NotationGroup::flow + 1);
     notationGroupBox.addItem ("Tempo", (int) NotationGroup::tempo + 1);
     notationGroupBox.addItem ("Pedal", (int) NotationGroup::pedal + 1);
-    notationGroupBox.setTooltip ("Which notation controls show: note lengths, staccato and tuplets; rests; dynamics, hairpins and slurs; repeats and endings; "
-                                 "fermatas, rit., a tempo and changes of time signature; or the pedal");
+    notationGroupBox.setTooltip ("Which notation controls show: note lengths, staccato and tuplets; rests; fermatas, tenuto, staccato and accents; "
+                                 "dynamics, hairpins and slurs; repeats and endings; rit., a tempo and changes of time signature; or the pedal");
     notationGroupBox.setWantsKeyboardFocus (false);
     notationGroupBox.setLookAndFeel (&tileComboBoxLookAndFeel);
     notationGroupBox.setColour (juce::ComboBox::textColourId, juce::Colour (0xff1b1b1b));
@@ -680,7 +681,7 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse)
     addAndMakeVisible (dynamicPicker);
 
     // Only the notation controls shown last are visible.
-    showNotationGroup ((NotationGroup) juce::jlimit (0, (int) NotationGroup::tempo, settings.getIntValue (notationGroupKey, 0)));
+    showNotationGroup ((NotationGroup) juce::jlimit (0, (int) NotationGroup::articulation, settings.getIntValue (notationGroupKey, 0)));
     addAndMakeVisible (eraserButton);
     addAndMakeVisible (selectButton);
 
@@ -2448,6 +2449,7 @@ void MainComponent::setMarking (std::optional<music::Marking> marking)
     showNotationGroup (DynamicPicker::getGroup (*marking) == DynamicPicker::Group::flow    ? NotationGroup::flow
                      : DynamicPicker::getGroup (*marking) == DynamicPicker::Group::tempo   ? NotationGroup::tempo
                      : DynamicPicker::getGroup (*marking) == DynamicPicker::Group::pedal   ? NotationGroup::pedal
+                     : DynamicPicker::getGroup (*marking) == DynamicPicker::Group::articulation ? NotationGroup::articulation
                                                                                             : NotationGroup::dynamics);
     showLengthChoice (false);
     eraserButton.setToggleState (false, juce::dontSendNotification);
@@ -2764,9 +2766,13 @@ void MainComponent::moveSelectedNoteTo (int midiNote)
                  score.getNoteLength (note.part, note.staff, note.measure, note.beat, note.voice),
                  score.isStaccato (note.part, note.staff, note.measure, note.beat, note.voice), note.voice };
 
+    // Its tenuto and accent go with it.
+    const auto articulations = score.getMovingArticulations (note.part, note);
+
     history.beginGesture();
     score.removeNote (note.part, note.staff, note.measure, note.beat, note.pitch, note.voice);
     score.addNote (moved);
+    score.addArticulations (note.part, moved, articulations);
     history.endGesture();
 
     selectNote (moved);
@@ -2802,9 +2808,13 @@ void MainComponent::changeSelectedNotePitch (int semitones)
         std::find (there.begin(), there.end(), moved.pitch) != there.end())
         return;
 
+    // Its tenuto and accent go with it.
+    const auto articulations = score.getMovingArticulations (note.part, note);
+
     history.beginGesture();
     score.removeNote (note.part, note.staff, note.measure, note.beat, note.pitch, note.voice);
     score.addNote (moved);
+    score.addArticulations (note.part, moved, articulations);
     history.endGesture();
 
     selectNote (moved);
@@ -2838,9 +2848,13 @@ void MainComponent::moveSelectedNoteBy (int slots)
         std::find (there.begin(), there.end(), moved.pitch) != there.end())
         return;
 
+    // Its tenuto and accent go with it.
+    const auto articulations = score.getMovingArticulations (note.part, note);
+
     history.beginGesture();
     score.removeNote (note.part, note.staff, note.measure, note.beat, note.pitch, note.voice);
     score.addNote (moved);
+    score.addArticulations (note.part, moved, articulations);
     history.endGesture();
 
     selectNote (moved);
@@ -4853,6 +4867,7 @@ void MainComponent::showNotationGroup (NotationGroup group)
         dynamicPicker.showGroup (group == NotationGroup::dynamics ? DynamicPicker::Group::dynamics
                                : group == NotationGroup::flow     ? DynamicPicker::Group::flow
                                : group == NotationGroup::tempo    ? DynamicPicker::Group::tempo
+                               : group == NotationGroup::articulation ? DynamicPicker::Group::articulation
                                                                   : DynamicPicker::Group::pedal);
 
     // A dynamic, repeat sign or pedal chosen from a group that's hidden goes, and clicks add notes again.

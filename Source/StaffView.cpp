@@ -219,7 +219,9 @@ struct StaffView::NoteLayout
           onset (event.onset),
           duration (event.duration),
           headWidth (getNoteheadWidth (event.duration) * staffSpace),
-          staccato (event.staccato)
+          staccato (event.staccato),
+          tenuto (event.tenuto),
+          accent (event.accent)
     {
         auto tones = event.tones;
         std::sort (tones.begin(), tones.end(), [] (const music::Tone& a, const music::Tone& b)
@@ -254,6 +256,8 @@ struct StaffView::NoteLayout
     Duration duration = Duration::quarter;
     float headWidth = 0.0f;
     bool staccato = false;
+    bool tenuto = false;
+    bool accent = false;
     std::vector<int> positions;                     // low to high
     std::vector<int> alters;                        // each note's sharp or flat
     std::vector<std::optional<int>> accidentals;    // the alteration to show beside each note, if any
@@ -297,6 +301,11 @@ struct StaffView::NoteLayout
     */
     float getStaccatoX() const   { return (stemUp ? headLefts.front() : headLefts.back()) + headWidth / 2.0f; }
     int getStaccatoPosition() const { return getStaccatoDotPosition (positions.front(), positions.back(), stemUp); }
+
+    /** Where the nth of its articulations goes, counting out from the notes: the staccato dot,
+        then the tenuto, then the accent, each a space further out.
+    */
+    int getArticulationPosition (int index) const { return getStaccatoPosition() + 2 * index * (stemUp ? -1 : 1); }
 
     /** The stem points away from whichever note is furthest from the middle line. */
     void chooseStemDirection()
@@ -534,6 +543,7 @@ void StaffView::setMarking (std::optional<music::Marking> newMarking)
     slurDrag.reset();
     hoverRepeat.reset();
     hoverFermata.reset();
+    hoverArticulation.reset();
     setMouseCursor (juce::MouseCursor::NormalCursor);
     setHoverNote ({});
     setHoverRest ({});
@@ -1635,11 +1645,16 @@ void StaffView::moveNotes (const std::vector<Note>& from, const std::vector<Note
     if (from == to || to.empty())
         return;
 
+    // Its tenuto and accent go with it.
+    const auto articulations = score.getMovingArticulations (part, from.front());
+
     for (const auto& note : from)
         score.removeNote (part, note.staff, note.measure, note.beat, note.pitch, note.voice);
 
     for (const auto& note : to)
         score.addNote (note);
+
+    score.addArticulations (part, to.front(), articulations);
 
     // Tied together again, each to the next, where they follow one another
     for (size_t i = 1; i < to.size(); ++i)
@@ -1906,9 +1921,10 @@ void StaffView::updateLayout()
                 // A staccato dot goes past the notes, on the side away from the stem.
                 const auto stemUp = content->stemsUp.value_or (middleLine - lowest > highest - middleLine);
 
-                if (event.staccato)
+                // So do a tenuto and an accent, past it, a space each.
+                if (const auto marks = (event.staccato ? 1 : 0) + (event.tenuto ? 1 : 0) + (event.accent ? 1 : 0); marks > 0)
                 {
-                    const auto dot = getStaccatoDotPosition (lowest, highest, stemUp);
+                    const auto dot = getStaccatoDotPosition (lowest, highest, stemUp) + 2 * (marks - 1) * (stemUp ? -1 : 1) + (event.accent ? (stemUp ? -1 : 1) : 0);
                     highest = juce::jmax (highest, dot);
                     lowest = juce::jmin (lowest, dot);
                 }
@@ -2452,6 +2468,7 @@ juce::Rectangle<int> StaffView::getPlaybackArea() const
 void StaffView::paint (juce::Graphics& g)
 {
     g.fillAll (paperColour);
+    drawnArticulations.clear();
 
     if (part < 0)
         return;
@@ -3466,6 +3483,117 @@ void StaffView::drawVoice (juce::Graphics& g, int measure, Staff staff, const St
 
     for (const auto& tuplet : tuplets)
         drawTupletMark (g, staff, tuplet);
+
+    for (size_t i = 0; i < notes.size(); ++i)
+        if (content.source == StaffContent::Source::notes && ! noteEvents[i]->tupletStart.has_value())
+            drawArticulations (g, staff, measure, content.voice, notes[i], *noteEvents[i]);
+}
+
+void StaffView::drawArticulations (juce::Graphics& g, Staff staff, int measure, int voice, const NoteLayout& note, const StaffEvent& event) const
+{
+    const ArticulationPoint here { staff, measure, note.onset, voice };
+    const auto chosen = getChosenArticulation();
+    const auto hovered = chosen.has_value() && ! hoverHintHidden && hoverArticulation == here;
+    const auto x = note.getStaccatoX();
+    const auto direction = note.stemUp ? -1.0f : 1.0f;
+    auto index = 0;
+
+    for (auto articulation : { music::Articulation::staccato, music::Articulation::tenuto, music::Articulation::accent })
+    {
+        const auto has = articulation == music::Articulation::staccato ? event.staccato
+                       : articulation == music::Articulation::tenuto   ? event.tenuto
+                                                                       : event.accent;
+        const auto hint = hovered && chosen == articulation;
+
+        if (! has && ! hint)
+            continue;
+
+        const auto glyph = articulation == music::Articulation::staccato ? Smufl::articStaccatoAbove
+                         : articulation == music::Articulation::tenuto   ? Smufl::articTenutoAbove
+                                                                         : Smufl::articAccentAbove;
+        const auto glyphBounds = glyphs.getPath (glyph).getBounds();
+
+        // An accent's a little taller, so it's half a space further out.
+        const auto y = getY (staff, note.getArticulationPosition (index)) + (articulation == music::Articulation::accent ? direction * 0.5f * staffSpace : 0.0f);
+        const auto bounds = glyphBounds.withCentre ({ x, y });
+        ++index;
+
+        if (has)
+            drawnArticulations.push_back ({ here, articulation, bounds });
+
+        // Red under the eraser, or where a click would take it out; faint where a click would mark it.
+        const auto underEraser = erasing && hoverErasable.articulation == std::pair { here, articulation };
+        const auto colour = has && (hint || underEraser) ? removalColour : has ? inkColour : hoverColour;
+
+        // drawNote draws the staccato dot, so it's only drawn again to show it red or faint.
+        if (articulation == music::Articulation::staccato && has && colour == inkColour)
+            continue;
+
+        g.setColour (colour);
+        glyphs.draw (g, glyph, bounds.getPosition() - glyphBounds.getPosition());
+        g.setColour (inkColour);
+    }
+}
+
+std::optional<music::Articulation> StaffView::getChosenArticulation() const
+{
+    if (marking.has_value())
+        if (const auto* articulation = std::get_if<music::Articulation> (&*marking))
+            return *articulation;
+
+    return {};
+}
+
+std::optional<std::pair<StaffView::ArticulationPoint, music::Articulation>> StaffView::findArticulationAt (juce::Point<float> point) const
+{
+    for (const auto& [at, articulation, bounds] : drawnArticulations)
+        if (bounds.expanded (0.25f * staffSpace).contains (point))
+            return std::pair { at, articulation };
+
+    return {};
+}
+
+std::optional<StaffView::ArticulationPoint> StaffView::getArticulationPointAt (juce::Point<float> point) const
+{
+    // Over one of the chosen kind, the click takes it out.
+    if (const auto marked = findArticulationAt (point); marked.has_value() && marked->second == getChosenArticulation())
+        return marked->first;
+
+    const auto measure = findMeasure (point.x);
+
+    if (measure < 0 || measure >= (int) measureLayouts.size() || ! isInClickRange (point))
+        return {};
+
+    // The notes nearest across the measure, on the staff nearer the point, and of two voices
+    // there, the one nearer up or down
+    const auto staff = point.y < getMarkingCentreY() ? Staff::treble : Staff::bass;
+    std::optional<ArticulationPoint> nearest;
+    auto nearestDistance = std::numeric_limits<float>::max();
+
+    for (const auto* content : measureLayouts[(size_t) measure].content.getVoices (staff))
+    {
+        if (content->source != StaffContent::Source::notes)
+            continue;
+
+        for (const auto& event : content->events)
+        {
+            if (event.isRest() || event.tupletStart.has_value() || event.onset >= score.getBeatsPerMeasure (measure))
+                continue;
+
+            auto middle = 0.0f;
+
+            for (const auto& tone : event.tones)
+                middle += getY (staff, tone.pitch.step - getBottomLineStep (staff)) / (float) event.tones.size();
+
+            if (const auto distance = std::abs (getEventX (measure, event) - point.x) + 0.05f * std::abs (middle - point.y); distance < nearestDistance)
+            {
+                nearest = ArticulationPoint { staff, measure, event.onset, content->voice };
+                nearestDistance = distance;
+            }
+        }
+    }
+
+    return nearest;
 }
 
 void StaffView::drawTupletMark (juce::Graphics& g, Staff staff, const std::vector<NoteLayout*>& tuplet) const
@@ -4879,6 +5007,19 @@ void StaffView::mouseMove (const juce::MouseEvent& e)
         return;
     }
 
+    // With an articulation chosen, it shows faintly where a click would mark it, or the one a click would take out is red.
+    if (getChosenArticulation().has_value())
+    {
+        if (const auto point = getArticulationPointAt (e.position); point != hoverArticulation)
+        {
+            hoverArticulation = point;
+            hoverHintHidden = false;
+            repaint();
+        }
+
+        return;
+    }
+
     // With the fermata chosen, it shows faintly where a click would mark one, or the one a click would take out is red.
     if (isFermataChosen())
     {
@@ -4968,6 +5109,9 @@ void StaffView::mouseExit (const juce::MouseEvent&)
     setHoverMarkPoint ({});
 
     if (std::exchange (hoverFermata, std::nullopt).has_value())
+        repaint();
+
+    if (std::exchange (hoverArticulation, std::nullopt).has_value())
         repaint();
 
     if (hoverRepeat.has_value())
@@ -5171,6 +5315,13 @@ void StaffView::mouseDown (const juce::MouseEvent& e)
     if (getChosenTempo().has_value())
     {
         pressedDynamic = getTempoPointAt (e.position);
+        return;
+    }
+
+    // With an articulation chosen, a click marks it on the notes there, or takes it out, when the mouse is let go.
+    if (getChosenArticulation().has_value())
+    {
+        pressedArticulation = getArticulationPointAt (e.position);
         return;
     }
 
@@ -5711,6 +5862,18 @@ void StaffView::mouseUp (const juce::MouseEvent& e)
         return;
     }
 
+    if (const auto at = std::exchange (pressedArticulation, std::nullopt); at.has_value() && getChosenArticulation().has_value() && ! e.mouseWasDraggedSinceMouseDown())
+    {
+        const auto articulation = *getChosenArticulation();
+        score.setArticulation (part, at->staff, at->measure, at->beat, at->voice, articulation,
+                               ! score.hasArticulation (part, at->staff, at->measure, at->beat, at->voice, articulation));
+
+        // Show what the click did, rather than what another click would do.
+        hoverHintHidden = true;
+        repaint();
+        return;
+    }
+
     if (const auto fermata = std::exchange (pressedFermata, std::nullopt); fermata.has_value() && isFermataChosen() && ! e.mouseWasDraggedSinceMouseDown())
     {
         score.setFermata (part, fermata->staff, fermata->measure, fermata->beat, ! score.hasFermata (part, fermata->staff, fermata->measure, fermata->beat));
@@ -5778,8 +5941,10 @@ void StaffView::mouseUp (const juce::MouseEvent& e)
             changed.length = score.getNoteLength (part, changed.staff, changed.measure, changed.beat, changed.voice);
             changed.staccato = score.isStaccato (part, changed.staff, changed.measure, changed.beat, changed.voice);
 
+            const auto articulations = score.getMovingArticulations (part, changed);
             score.removeNote (part, changed.staff, changed.measure, changed.beat, selectedNote->pitch, changed.voice);
             score.addNote (changed);
+            score.addArticulations (part, changed, articulations);
 
             hoverHintHidden = true;
 
@@ -6271,6 +6436,14 @@ StaffView::Erasable StaffView::findErasableAt (juce::Point<float> point) const
     // A rit. or a tempo, anywhere over its words
     found.tempo = findTempoMarkAt (point);
 
+    // A tenuto, staccato dot or accent, over it, rather than the notes it's on
+    if (const auto articulation = findArticulationAt (point))
+    {
+        found.articulation = articulation;
+        found.note.reset();
+        found.tone.reset();
+    }
+
     // A fermata, anywhere over it
     if (const auto fermata = findFermataAt (point))
         found.fermata = std::tuple { fermata->staff, fermata->measure, fermata->beat };
@@ -6329,6 +6502,12 @@ void StaffView::eraseAt (juce::Point<float> point)
 
     if (found.fermata.has_value())
         score.setFermata (part, std::get<0> (*found.fermata), std::get<1> (*found.fermata), std::get<2> (*found.fermata), false);
+
+    if (found.articulation.has_value())
+    {
+        const auto& [at, articulation] = *found.articulation;
+        score.setArticulation (part, at.staff, at.measure, at.beat, at.voice, articulation, false);
+    }
 
     if (found.timeSignature.has_value())
         score.setTimeSignatureChange (*found.timeSignature, std::nullopt);

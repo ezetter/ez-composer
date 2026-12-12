@@ -122,6 +122,7 @@ struct Passage
         bool staccato = false;
         bool tiedToNext = false;    // to the next of the passage's notes of its pitch
         int voice = 0;
+        juce::uint8 articulations = 0;      // its tenuto and accent, as Measure::articulations has them
     };
 
     struct RestItem
@@ -763,6 +764,27 @@ public:
     */
     bool setStaccato (int part, Staff, int measure, double beat, bool, int voice = 0);
 
+    /** Whether the notes starting at a point have an articulation: tenuto, staccato or an accent.
+        The notes starting together share them, as they do staccato, which is the same as isStaccato().
+    */
+    bool hasArticulation (int part, Staff, int measure, double beat, int voice, music::Articulation) const;
+
+    /** Marks the notes starting at a point with an articulation, or takes it off. Returns false,
+        changing nothing, if no notes start there, or they're that way already.
+    */
+    bool setArticulation (int part, Staff, int measure, double beat, int voice, music::Articulation, bool);
+
+    /** The tenuto and accent on the notes starting where a note does, which go with it when it's
+        moved, as staccato does with the note itself.
+    */
+    std::vector<music::Articulation> getMovingArticulations (int part, const Note&) const;
+
+    /** Puts articulations on the notes starting where a note does. */
+    void addArticulations (int part, const Note&, const std::vector<music::Articulation>&);
+
+    /** The bits of Measure::articulations */
+    static constexpr juce::uint8 tenutoBit = 1, accentBit = 2;
+
     /** The longest note that's no longer than asked, and fits in the room there is, both in
         64th notes: a whole, dotted half, half, dotted quarter, quarter, dotted eighth, eighth, 16th,
         32nd or 64th note.
@@ -1255,6 +1277,7 @@ private:
         std::array<std::array<int, maxSlotsPerMeasure>, numLanes> lengths;
         std::array<std::array<std::vector<music::Pitch>, maxSlotsPerMeasure>, numLanes> ties;
         std::array<std::array<bool, maxSlotsPerMeasure>, numLanes> staccato {};
+        std::array<std::array<juce::uint8, maxSlotsPerMeasure>, numLanes> articulations {};     // tenutoBit and accentBit, for the notes starting there
         std::array<std::array<int, maxSlotsPerMeasure>, numLanes> rests {};      // how many 64ths a rest written there lasts, or 0
         std::array<std::optional<music::Dynamic>, maxSlotsPerMeasure> dynamics;      // by 64th note, for both staves
         std::array<std::optional<HairpinStart>, maxSlotsPerMeasure> hairpins;      // starting at each 64th
@@ -1341,6 +1364,7 @@ private:
 
                 lengths[lane].fill (slotsPerBeat);
                 staccato[lane].fill (false);
+                articulations[lane].fill (0);
                 rests[lane].fill (0);
 
                 for (auto& tuplet : tuplets[lane])

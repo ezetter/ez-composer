@@ -49,6 +49,13 @@ namespace
             return "Change of time signature: choose 2/4, 3/4 or 4/4, then click a measure to change to it there, in every instrument, until the next change. "
                    "Click a change to take it out.";
 
+        if (const auto* articulation = std::get_if<music::Articulation> (&marking))
+            return *articulation == music::Articulation::tenuto
+                       ? juce::String ("Tenuto: the note is held a little longer than written, and played a little louder. Click a note to mark it, or click one to remove it.")
+                 : *articulation == music::Articulation::staccato
+                       ? juce::String ("Staccato: the note is played short and detached, as with staccato under Notes. Click a note to mark it, or click one to remove it.")
+                       : juce::String ("Accent: the note is played a dynamic louder, mf as f. Click a note to mark it, or click one to remove it.");
+
         if (std::holds_alternative<music::Fermata> (marking))
             return "Fermata: the note or rest under it is held half as long again, every instrument waiting for it. Click a note or rest to mark it, or click one to remove it.";
 
@@ -81,7 +88,10 @@ DynamicPicker::DynamicPicker()
                          : i == numDynamics + 7 ? music::Marking (music::Fermata::fermata)
                          : i == numDynamics + 8 ? music::Marking (music::Tempo::ritardando)
                          : i == numDynamics + 9 ? music::Marking (music::Tempo::aTempo)
-                                                : music::Marking (music::TimeSignature::fourFour);
+                         : i == numDynamics + 10 ? music::Marking (music::TimeSignature::fourFour)
+                         : i == numDynamics + 11 ? music::Marking (music::Articulation::tenuto)
+                         : i == numDynamics + 12 ? music::Marking (music::Articulation::staccato)
+                                                 : music::Marking (music::Articulation::accent);
         auto& button = buttons[i];
         button = std::make_unique<MarkingButton> (glyphs, shown);
         button->setTooltip (describe (shown));
@@ -188,8 +198,8 @@ void DynamicPicker::chooseTimeSignature (MarkingButton& button)
 DynamicPicker::Group DynamicPicker::getGroup (const music::Marking& marking)
 {
     return std::holds_alternative<music::Repeat> (marking)                                                   ? Group::flow
-         : std::holds_alternative<music::Tempo> (marking) || std::holds_alternative<music::Fermata> (marking)
-               || std::holds_alternative<music::TimeSignature> (marking)                                     ? Group::tempo
+         : std::holds_alternative<music::Tempo> (marking) || std::holds_alternative<music::TimeSignature> (marking) ? Group::tempo
+         : std::holds_alternative<music::Fermata> (marking) || std::holds_alternative<music::Articulation> (marking) ? Group::articulation
          : std::holds_alternative<music::Pedal> (marking)                                                    ? Group::pedal
                                                                                                              : Group::dynamics;
 }
@@ -208,13 +218,23 @@ void DynamicPicker::showGroup (Group group)
 juce::Rectangle<int> DynamicPicker::getIdealBounds() const
 {
     // The dynamics have the hairpins a little apart after them, and the slur a little apart after
-    // those, and the fermata has the tempo marks a little apart after it, and the time signature after those.
-    auto count = 0;
+    // those; the tempo marks have the time signature a little apart after them; and the fermata
+    // has the articulations a little apart after it.
+    auto width = 0;
 
     for (const auto& button : buttons)
-        count += getGroup (button->marking) == shownGroup ? 1 : 0;
+        if (getGroup (button->marking) == shownGroup)
+            width += (width > 0 ? gap + (startsSubgroup (button->marking) ? groupGap : 0) : 0) + buttonWidth;
 
-    return { count * buttonWidth + juce::jmax (0, count - 1) * gap + (shownGroup == Group::dynamics ? 2 * groupGap : shownGroup == Group::tempo ? 2 * groupGap : 0), buttonHeight };
+    return { width, buttonHeight };
+}
+
+bool DynamicPicker::startsSubgroup (const music::Marking& marking)
+{
+    return (std::holds_alternative<music::Hairpin> (marking) && std::get<music::Hairpin> (marking) == music::Hairpin::crescendo)
+        || std::holds_alternative<music::Slur> (marking)
+        || std::holds_alternative<music::TimeSignature> (marking)
+        || (std::holds_alternative<music::Articulation> (marking) && std::get<music::Articulation> (marking) == music::Articulation::tenuto);
 }
 
 void DynamicPicker::resized()
@@ -226,10 +246,7 @@ void DynamicPicker::resized()
         if (getGroup (button->marking) != shownGroup)
             continue;
 
-        if ((std::holds_alternative<music::Hairpin> (button->marking) && std::get<music::Hairpin> (button->marking) == music::Hairpin::crescendo)
-            || std::holds_alternative<music::Slur> (button->marking)
-            || (std::holds_alternative<music::Tempo> (button->marking) && std::get<music::Tempo> (button->marking) == music::Tempo::ritardando)
-            || std::holds_alternative<music::TimeSignature> (button->marking))
+        if (x > 0 && startsSubgroup (button->marking))
             x += groupGap;
 
         button->setBounds (x, 0, buttonWidth, buttonHeight);
@@ -300,6 +317,21 @@ void DynamicPicker::MarkingButton::paintButton (juce::Graphics& g, bool highligh
         for (auto dy : { -0.17f, 0.17f })
             g.fillEllipse (juce::Rectangle<float> (3.0f, 3.0f).withCentre ({ dotX + direction * 0.5f, area.getCentreY() + dy * area.getHeight() }));
 
+        return;
+    }
+
+    // An articulation: a quarter note's head, with the tenuto's line, the staccato's dot or the
+    // accent's wedge over it
+    if (const auto* articulation = std::get_if<music::Articulation> (&marking))
+    {
+        const auto head = glyphs.getPath (Smufl::noteheadBlack).getBounds();
+        glyphs.draw (g, Smufl::noteheadBlack, { centre.x - head.getCentreX(), centre.y + 0.8f * glyphStaffSpace - head.getCentreY() });
+
+        const auto glyph = *articulation == music::Articulation::tenuto ? Smufl::articTenutoAbove
+                         : *articulation == music::Articulation::staccato ? Smufl::articStaccatoAbove
+                                                                          : Smufl::articAccentAbove;
+        const auto mark = glyphs.getPath (glyph).getBounds();
+        glyphs.draw (g, glyph, { centre.x - mark.getCentreX(), centre.y - 0.9f * glyphStaffSpace - mark.getCentreY() });
         return;
     }
 

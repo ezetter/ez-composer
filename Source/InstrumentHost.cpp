@@ -41,6 +41,7 @@ namespace
         double start;
         double end;
         int velocity;
+        bool tenuto = false;        // held a little longer than it's written
     };
 
 }
@@ -703,7 +704,14 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
                 const auto end = secondsAt (start + event.onset + event.getPlayedBeats());
 
                 // As loud as the dynamics and hairpins before it make it, wherever playing started
-                const auto velocity = score.getVelocity (part, measure, event.onset);
+                // An accent makes it a dynamic louder, and a tenuto a little louder.
+                auto velocity = score.getVelocity (part, measure, event.onset);
+
+                if (event.accent)
+                    velocity = music::getAccentedVelocity (velocity);
+
+                if (event.tenuto)
+                    velocity = juce::jmin (music::loudestVelocity, velocity + music::tenutoVelocityBump);
 
                 // A block or rolled chord, the chord's or the alternate staff's, is spread from the
                 // bottom up as it starts; everything else starts together.
@@ -734,7 +742,7 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
                     else
                     {
                         index = soundings.size();
-                        soundings.push_back ({ tone.midi, onset + (double) toneIndex * spread, end, velocity });
+                        soundings.push_back ({ tone.midi, onset + (double) toneIndex * spread, end, velocity, event.tenuto });
                     }
 
                     const auto& tied = staff.tiedNotes;
@@ -764,6 +772,12 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
                     {
                         soundings[index].end = end - juce::jmin (slurEndMaxGap, slurEndGapProportion * (end - onset));
                     }
+
+                    // A tenuto note, unless it's staccato too, is held on a little past its end,
+                    // by a share of all of its length, tied notes and all.
+                    if (soundings[index].tenuto && ! event.staccato)
+                        soundings[index].end = juce::jmax (soundings[index].end,
+                                                           soundings[index].start + music::tenutoHold * (end - soundings[index].start));
                 }
             }
         }

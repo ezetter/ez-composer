@@ -361,6 +361,17 @@ public:
     std::optional<RestSpot> getRestAt (juce::Point<float>) const;
 
     /** What the eraser would take out at a point. */
+    /** Where an articulation goes: on the notes starting at a beat of a measure, on a staff, in a voice */
+    struct ArticulationPoint
+    {
+        Staff staff;
+        int measure;
+        double beat;
+        int voice;
+
+        bool operator== (const ArticulationPoint&) const = default;
+    };
+
     struct Erasable
     {
         std::optional<Note> note;                       // a note whose head is there
@@ -376,15 +387,16 @@ public:
         std::optional<std::pair<int, music::Tempo>> tempo;      // the measure of a rit. or a tempo there, and which it is
         std::optional<std::tuple<Staff, int, double>> fermata;  // the staff, measure and beat of a fermata there
         std::optional<int> timeSignature;                       // a measure whose change of time signature is there
+        std::optional<std::pair<ArticulationPoint, music::Articulation>> articulation;  // a tenuto, staccato dot or accent there, and whose it is
 
         bool isEmpty() const { return ! note.has_value() && ! tie.has_value() && ! dynamic.has_value() && ! hairpin.has_value() && ! slur.has_value() && ! pedal.has_value()
                                       && ! repeat.has_value() && ! ending.has_value() && ! rest.has_value() && ! tempo.has_value() && ! fermata.has_value()
-                                      && ! timeSignature.has_value(); }
+                                      && ! timeSignature.has_value() && ! articulation.has_value(); }
         bool operator== (const Erasable& other) const
         {
             return note == other.note && tie == other.tie && dynamic == other.dynamic && hairpin == other.hairpin && slur == other.slur && pedal == other.pedal
                 && repeat == other.repeat && ending == other.ending && rest == other.rest && tempo == other.tempo && fermata == other.fermata
-                && timeSignature == other.timeSignature;
+                && timeSignature == other.timeSignature && articulation == other.articulation;
         }
     };
 
@@ -937,6 +949,27 @@ private:
     */
     std::optional<FermataPoint> getFermataPointAt (juce::Point<float>) const;
     std::optional<FermataPoint> hoverFermata, pressedFermata;
+
+    std::optional<music::Articulation> getChosenArticulation() const;
+
+    /** Where a click with an articulation chosen would mark it, or take it out: on the notes whose
+        mark of it is at the point, or the notes nearest the point across the measure, on the staff
+        nearer it, written ones only, not a chord's or a tuplet's.
+    */
+    std::optional<ArticulationPoint> getArticulationPointAt (juce::Point<float>) const;
+
+    /** The articulation drawn at a point, if there is one, and whose it is. */
+    std::optional<std::pair<ArticulationPoint, music::Articulation>> findArticulationAt (juce::Point<float>) const;
+
+    /** A note's tenuto and accent, past its staccato dot, and the articulation a click would add,
+        faintly, or take out, in red.
+    */
+    void drawArticulations (juce::Graphics&, Staff, int measure, int voice, const NoteLayout&, const StaffEvent&) const;
+
+    std::optional<ArticulationPoint> hoverArticulation, pressedArticulation;
+
+    /** Where each articulation was drawn last, to find under the pointer */
+    mutable std::vector<std::tuple<ArticulationPoint, music::Articulation, juce::Rectangle<float>>> drawnArticulations;
 
     /** Where a tempo mark's words are, or would be, at a beat of a measure. */
     juce::Rectangle<float> getTempoMarkBounds (int measure, double beat, music::Tempo) const;

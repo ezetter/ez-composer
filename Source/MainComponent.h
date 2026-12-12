@@ -935,7 +935,7 @@ private:
         staccato and tuplets; the dynamics and hairpins; the repeat signs and endings; the pedal;
         or the rest lengths. They're listed with the rests after the notes.
     */
-    enum class NotationGroup { notes, dynamics, flow, pedal, rests, tempo };     // in the order they were added, as the one shown is saved
+    enum class NotationGroup { notes, dynamics, flow, pedal, rests, tempo, articulation };     // in the order they were added, as the one shown is saved
     controls::TileComboBoxLookAndFeel tileComboBoxLookAndFeel;
     juce::ComboBox notationGroupBox;     // at the top left of the score, over the staves: which group shows
     NotationGroup notationGroup = NotationGroup::notes;

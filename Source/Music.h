@@ -275,6 +275,15 @@ namespace music
     /** The velocity notes play at before any dynamic's marked, as every note did before there were dynamics. */
     constexpr int unmarkedVelocity = 102;
 
+    /** An accented note's velocity: a dynamic louder than the velocity in force, so mf's is f's,
+        and one between dynamics, under a hairpin, as far between the next two. No louder than fff.
+    */
+    inline int getAccentedVelocity (int velocity)
+    {
+        const auto step = (double) (loudestVelocity - softestVelocity) / (double) (allDynamics.size() - 1);
+        return juce::jmin (loudestVelocity, (int) std::lround (velocity + step));
+    }
+
     /** A crescendo or decrescendo, written as a hairpin: a wedge opening or closing over the notes it spans. */
     enum class Hairpin { crescendo, decrescendo };
 
@@ -323,8 +332,17 @@ namespace music
     */
     enum class TimeSignature { twoFour = 2, threeFour = 3, fourFour = 4 };
 
-    /** Something marked on the score to say how it's played: a dynamic, a hairpin, a slur, the
-        pedal, a repeat sign, a tempo mark, a fermata, or a change of time signature.
+    /** An articulation, marked over or under a note: tenuto, a line, held a little longer and a
+        little louder; staccato, a dot, played short; or an accent, a wedge, played a dynamic louder.
     */
-    using Marking = std::variant<Dynamic, Hairpin, Pedal, Repeat, Slur, Tempo, Fermata, TimeSignature>;
+    enum class Articulation { tenuto, staccato, accent };
+
+    /** How much longer a tenuto note sounds than it's written, and how much louder, in velocity. */
+    constexpr double tenutoHold = 1.15;
+    constexpr int tenutoVelocityBump = 6;
+
+    /** Something marked on the score to say how it's played: a dynamic, a hairpin, a slur, the
+        pedal, a repeat sign, a tempo mark, a fermata, a change of time signature, or an articulation.
+    */
+    using Marking = std::variant<Dynamic, Hairpin, Pedal, Repeat, Slur, Tempo, Fermata, TimeSignature, Articulation>;
 }

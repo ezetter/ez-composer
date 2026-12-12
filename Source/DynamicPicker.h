@@ -11,11 +11,12 @@
 
 /** Small buttons, side by side, showing the dynamics from ppp to fff, then a crescendo and a
     decrescendo hairpin, then a slur, then the sustain pedal, then start and end repeat signs and
-    first and second endings, then a fermata, rit. and a tempo, then a time signature, for choosing
-    one for the score to mark. Clicking the chosen one again goes back to none. The time signature
-    button opens a box for choosing 2/4, 3/4 or 4/4 first, and shows the one chosen. Only one group
-    shows at a time: the dynamics, hairpins and slur, the repeat signs and endings, the fermata,
-    tempo marks and time signature, or the pedal.
+    first and second endings, then a fermata, rit. and a tempo, then a time signature, then tenuto,
+    staccato and accent, for choosing one for the score to mark. Clicking the chosen one again goes
+    back to none. The time signature button opens a box for choosing 2/4, 3/4 or 4/4 first, and
+    shows the one chosen. Only one group shows at a time: the dynamics, hairpins and slur, the
+    repeat signs and endings, the tempo marks and time signature, the fermata and articulations,
+    or the pedal.
 */
 class DynamicPicker final : public juce::Component
 {
@@ -32,7 +33,7 @@ public:
     std::function<void (std::optional<music::Marking>)> onChange;
 
     /** The groups of buttons, one shown at a time */
-    enum class Group { dynamics, flow, tempo, pedal };
+    enum class Group { dynamics, flow, tempo, pedal, articulation };
 
     /** The group a marking's button is in */
     static Group getGroup (const music::Marking&);
@@ -47,7 +48,7 @@ public:
     void resized() override;
 
     static constexpr int buttonWidth = 36, buttonHeight = 28;      // wide enough for ppp and fff
-    static constexpr int groupGap = 8;                              // more space between the dynamics, the hairpins and the slur, and between the fermata, the tempo marks and the time signature
+    static constexpr int groupGap = 8;                              // more space between the dynamics, the hairpins and the slur, between the tempo marks and the time signature, and between the fermata and the articulations
 
 private:
     /** A button showing a dynamic or a hairpin. */
@@ -67,7 +68,10 @@ private:
     void chooseTimeSignature (MarkingButton&);
 
     MusicGlyphs glyphs;
-    std::array<std::unique_ptr<MarkingButton>, music::allDynamics.size() + 11> buttons;
+    std::array<std::unique_ptr<MarkingButton>, music::allDynamics.size() + 14> buttons;
+
+    /** Whether a button has more space before it, apart from those before it in its group */
+    static bool startsSubgroup (const music::Marking&);
     std::optional<music::Marking> choice;
     Group shownGroup = Group::dynamics;
 
