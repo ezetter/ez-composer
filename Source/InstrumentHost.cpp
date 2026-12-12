@@ -34,7 +34,7 @@ namespace
     // higher it is, from slurContourSpan / 2 decibels softer at its lowest note to as much louder
     // at its highest, the span spread over the phrase's range, but over a fifth at least, so
     // a phrase moving by step doesn't swell as much as one that leaps.
-    constexpr double slurLastNoteLevel = -3.0;
+    constexpr double slurLastNoteLevel = -1.5;
     constexpr double slurContourSpan = 4.0;
     constexpr double slurContourRange = 7.0;
 
