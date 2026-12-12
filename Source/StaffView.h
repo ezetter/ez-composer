@@ -388,15 +388,16 @@ public:
         std::optional<std::tuple<Staff, int, double>> fermata;  // the staff, measure and beat of a fermata there
         std::optional<int> timeSignature;                       // a measure whose change of time signature is there
         std::optional<std::pair<ArticulationPoint, music::Articulation>> articulation;  // a tenuto, staccato dot or accent there, and whose it is
+        std::optional<std::pair<int, double>> roll;             // the measure and beat of a rolled chord's line there
 
         bool isEmpty() const { return ! note.has_value() && ! tie.has_value() && ! dynamic.has_value() && ! hairpin.has_value() && ! slur.has_value() && ! pedal.has_value()
                                       && ! repeat.has_value() && ! ending.has_value() && ! rest.has_value() && ! tempo.has_value() && ! fermata.has_value()
-                                      && ! timeSignature.has_value() && ! articulation.has_value(); }
+                                      && ! timeSignature.has_value() && ! articulation.has_value() && ! roll.has_value(); }
         bool operator== (const Erasable& other) const
         {
             return note == other.note && tie == other.tie && dynamic == other.dynamic && hairpin == other.hairpin && slur == other.slur && pedal == other.pedal
                 && repeat == other.repeat && ending == other.ending && rest == other.rest && tempo == other.tempo && fermata == other.fermata
-                && timeSignature == other.timeSignature && articulation == other.articulation;
+                && timeSignature == other.timeSignature && articulation == other.articulation && roll == other.roll;
         }
     };
 
@@ -972,6 +973,39 @@ private:
     void drawArticulations (juce::Graphics&, Staff, int measure, int voice, const NoteLayout&, const StaffEvent&) const;
 
     std::optional<ArticulationPoint> hoverArticulation, pressedArticulation;
+
+    bool isRollChosen() const;
+
+    /** The line or space under a point, on the staff nearer it, as music::Pitch::step has it */
+    int getStepAt (float y) const;
+
+    /** The beat a click with the rolled chord chosen would mark one at: where the notes start
+        nearest the point across the measure under it, on either staff.
+    */
+    std::optional<std::pair<int, double>> getRollPointAt (juce::Point<float>) const;
+
+    /** Where a rolled chord's wavy line goes, before the notes it covers at a beat, on both staves:
+        its right edge, top and bottom, or nothing if it covers no notes.
+    */
+    struct RollShape { float right, top, bottom; };
+    std::optional<RollShape> getRollShape (int measure, double beat, const RollRange&) const;
+
+    /** The rolled chord whose line is at a point, if there is one */
+    std::optional<std::pair<int, double>> findRollAt (juce::Point<float>) const;
+
+    /** A measure's rolled chords, and the one a click or drag would mark there, faintly. */
+    void drawRolls (juce::Graphics&, int measure) const;
+
+    /** A rolled chord being marked: where, and the lines and spaces dragged from and to */
+    struct RollDrag
+    {
+        int measure;
+        double beat;
+        int fromStep, toStep;
+    };
+
+    std::optional<std::pair<int, double>> hoverRoll;
+    std::optional<RollDrag> rollDrag;
 
     /** Where each articulation was drawn last, to find under the pointer */
     mutable std::vector<std::tuple<ArticulationPoint, music::Articulation, juce::Rectangle<float>>> drawnArticulations;

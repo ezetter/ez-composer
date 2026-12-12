@@ -1026,6 +1026,50 @@ double Score::getLengthStartingAt (int part, Staff staff, int measure, double be
     return length;
 }
 
+std::optional<RollRange> Score::getRoll (int part, int measure, double beat) const
+{
+    const auto slot = toSlot (beat);
+
+    if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (measure, getNumMeasures())
+        || ! juce::isPositiveAndBelow (slot, getSlotsPerMeasure (measure)))
+        return {};
+
+    return getMeasure (part, measure).rolls[(size_t) slot];
+}
+
+std::vector<std::pair<double, RollRange>> Score::getRolls (int part, int measure) const
+{
+    std::vector<std::pair<double, RollRange>> found;
+
+    if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (measure, getNumMeasures()))
+        return found;
+
+    const auto& target = getMeasure (part, measure);
+
+    for (int slot = 0; slot < getSlotsPerMeasure (measure); ++slot)
+        if (const auto& roll = target.rolls[(size_t) slot])
+            found.push_back ({ toBeats (slot), *roll });
+
+    return found;
+}
+
+void Score::setRoll (int part, int measure, double beat, std::optional<RollRange> roll)
+{
+    const auto slot = toSlot (beat);
+
+    if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (measure, getNumMeasures())
+        || ! juce::isPositiveAndBelow (slot, getSlotsPerMeasure (measure)))
+        return;
+
+    auto& target = getMeasure (part, measure).rolls[(size_t) slot];
+
+    if (target == roll)
+        return;
+
+    target = roll;
+    sendSynchronousChangeMessage();
+}
+
 bool Score::hasFermatas (int part, Staff staff, juce::Range<int> measures) const
 {
     if (! juce::isPositiveAndBelow (part, getNumParts()))
@@ -3699,7 +3743,8 @@ namespace
     // 35: changes of time signature
     // 36: tenutos and accents
     // 37: articulations on chords' and tuplets' notes
-    constexpr int formatVersion = 37;
+    // 38: rolled chords marked on notes
+    constexpr int formatVersion = 38;
 
     juce::var notesToJSON (const std::vector<music::KeyboardNote>& notes)
     {
@@ -4296,6 +4341,29 @@ juce::var Score::toJSON (bool withPartIds) const
         if (! fermatas.isEmpty())
             measureObject->setProperty ("fermatas", fermatas);
 
+        // The rolled chords, each at its 64th, with the lines and spaces it covers unless it's all
+        juce::Array<juce::var> rolls;
+
+        for (int slot = 0; slot < maxSlotsPerMeasure; ++slot)
+        {
+            if (const auto& roll = measure.rolls[(size_t) slot])
+            {
+                auto* rollObject = new juce::DynamicObject();
+                rollObject->setProperty ("at", slot);
+
+                if (! roll->coversAll())
+                {
+                    rollObject->setProperty ("low", roll->low);
+                    rollObject->setProperty ("high", roll->high);
+                }
+
+                rolls.add (rollObject);
+            }
+        }
+
+        if (! rolls.isEmpty())
+            measureObject->setProperty ("rolls", rolls);
+
         // The chord's notes' tenutos, accents and staccato, as [staff, 64th, bits], if there are any
         juce::Array<juce::var> chordArticulations;
 
@@ -4535,6 +4603,28 @@ juce::Result Score::loadJSON (const juce::var& json)
 
                     if (slot >= 0 && length > 0 && (type == "crescendo" || type == "decrescendo"))
                         measure.hairpins[(size_t) slot] = HairpinStart { type == "crescendo" ? music::Hairpin::crescendo : music::Hairpin::decrescendo, length };
+                }
+            }
+
+            // Rolled chords, in scores from version 38
+            if (const auto* rolls = item.getProperty ("rolls", {}).getArray())
+            {
+                for (const auto& roll : *rolls)
+                {
+                    const auto slot = readInt (roll.getProperty ("at", {}), 0, maxSlotsPerMeasure - 1, -1);
+
+                    if (slot < 0)
+                        continue;
+
+                    RollRange range;
+
+                    if (roll.hasProperty ("low") && roll.hasProperty ("high"))
+                    {
+                        range.low = readInt (roll.getProperty ("low", {}), 0, 80, 0);
+                        range.high = readInt (roll.getProperty ("high", {}), range.low, 80, range.low);
+                    }
+
+                    measure.rolls[(size_t) slot] = range;
                 }
             }
 

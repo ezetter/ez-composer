@@ -544,6 +544,8 @@ void StaffView::setMarking (std::optional<music::Marking> newMarking)
     hoverRepeat.reset();
     hoverFermata.reset();
     hoverArticulation.reset();
+    hoverRoll.reset();
+    rollDrag.reset();
     setMouseCursor (juce::MouseCursor::NormalCursor);
     setHoverNote ({});
     setHoverRest ({});
@@ -1821,7 +1823,9 @@ StaffView::MeasureSpacing StaffView::getMeasureSpacing (const Score& score, int 
                 {
                     std::map<int, int> alterationsInForce;
                     const NoteLayout first (events.front(), staff, 0.0f, alterationsInForce, keyAlterations);
-                    spacing.padding = juce::jmax (spacing.padding, first.getLeftReach (events.front().rolled) + 0.9f * staffSpace);
+                    const auto rollMarked = score.getRoll (part, measure, events.front().onset).has_value();
+                    spacing.padding = juce::jmax (spacing.padding, first.getLeftReach (events.front().rolled) + (rollMarked ? 1.2f : 0.0f) * staffSpace
+                                                                       + 0.9f * staffSpace);
                 }
             }
         }
@@ -3050,6 +3054,7 @@ void StaffView::drawMeasure (juce::Graphics& g, int measure) const
     for (auto staff : { Staff::treble, Staff::bass })
         drawStaff (g, measure, staff);
 
+    drawRolls (g, measure);
     drawLabels (g, measure);
     drawDynamics (g, measure);
 
@@ -3569,6 +3574,146 @@ void StaffView::drawArticulations (juce::Graphics& g, Staff staff, int measure, 
         glyphs.draw (g, glyph, bounds.getPosition() - glyphBounds.getPosition());
         g.setColour (inkColour);
     }
+}
+
+bool StaffView::isRollChosen() const
+{
+    return marking.has_value() && std::holds_alternative<music::Roll> (*marking);
+}
+
+int StaffView::getStepAt (float y) const
+{
+    const auto staffDivide = getStaffTop (Staff::treble) + (staffHeight + staffGap / 2.0f) * staffSpace;
+    const auto staff = y < staffDivide ? Staff::treble : Staff::bass;
+    const auto position = topLine - (int) std::lround ((y - getStaffTop (staff)) * 2.0f / staffSpace);
+    return position + getBottomLineStep (staff);
+}
+
+std::optional<std::pair<int, double>> StaffView::getRollPointAt (juce::Point<float> point) const
+{
+    const auto measure = findMeasure (point.x);
+
+    if (measure < 0 || measure >= (int) measureLayouts.size() || ! isInClickRange (point))
+        return {};
+
+    std::optional<std::pair<int, double>> nearest;
+    auto nearestDistance = std::numeric_limits<float>::max();
+
+    for (auto staff : { Staff::treble, Staff::bass })
+        for (const auto* content : measureLayouts[(size_t) measure].content.getVoices (staff))
+            for (const auto& event : content->events)
+                if (! event.isRest() && event.onset < score.getBeatsPerMeasure (measure))
+                    if (const auto distance = std::abs (getEventX (measure, event) - point.x); distance < nearestDistance)
+                    {
+                        nearest = std::pair { measure, event.onset };
+                        nearestDistance = distance;
+                    }
+
+    return nearest;
+}
+
+std::optional<StaffView::RollShape> StaffView::getRollShape (int measure, double beat, const RollRange& range) const
+{
+    if (! juce::isPositiveAndBelow (measure, (int) measureLayouts.size()))
+        return {};
+
+    std::optional<RollShape> shape;
+
+    for (auto staff : { Staff::treble, Staff::bass })
+    {
+        for (const auto* content : measureLayouts[(size_t) measure].content.getVoices (staff))
+        {
+            for (const auto& event : content->events)
+            {
+                if (event.isRest() || std::abs (event.onset - beat) > 0.5 / Score::slotsPerBeat)
+                    continue;
+
+                const auto layout = layOutEvent (event, staff, measure, *content);
+
+                for (size_t i = 0; i < layout.positions.size(); ++i)
+                {
+                    if (! range.covers (layout.positions[i] + getBottomLineStep (staff)))
+                        continue;
+
+                    // Clear of the notes' heads and accidentals, on both staves
+                    const auto right = layout.centreX - layout.getLeftReach (false) - 0.25f * staffSpace;
+                    const auto y = getY (staff, layout.positions[i]);
+
+                    if (! shape.has_value())
+                        shape = RollShape { right, y, y };
+
+                    shape->right = juce::jmin (shape->right, right);
+                    shape->top = juce::jmin (shape->top, y);
+                    shape->bottom = juce::jmax (shape->bottom, y);
+                }
+            }
+        }
+    }
+
+    // Reaching a little past the top and bottom notes
+    if (shape.has_value())
+    {
+        shape->top -= 0.6f * staffSpace;
+        shape->bottom += 0.6f * staffSpace;
+    }
+
+    return shape;
+}
+
+std::optional<std::pair<int, double>> StaffView::findRollAt (juce::Point<float> point) const
+{
+    const auto near = findMeasure (point.x);
+
+    for (auto measure = juce::jmax (0, near - 1); near >= 0 && measure <= near + 1 && measure < (int) measureLayouts.size(); ++measure)
+        for (const auto& [beat, range] : score.getRolls (part, measure))
+            if (const auto shape = getRollShape (measure, beat, range))
+                if (juce::Rectangle<float>::leftTopRightBottom (shape->right - 1.2f * staffSpace, shape->top, shape->right + 0.3f * staffSpace, shape->bottom).contains (point))
+                    return std::pair { measure, beat };
+
+    return {};
+}
+
+void StaffView::drawRolls (juce::Graphics& g, int measure) const
+{
+    const auto chosen = isRollChosen() && ! hoverHintHidden;
+
+    for (const auto& [beat, range] : score.getRolls (part, measure))
+    {
+        const auto here = std::pair { measure, beat };
+
+        // The one being dragged over is drawn as it'll be instead.
+        if (rollDrag.has_value() && rollDrag->measure == measure && juce::exactlyEqual (rollDrag->beat, beat))
+            continue;
+
+        if (const auto shape = getRollShape (measure, beat, range))
+        {
+            // Red where a click or the eraser would take it out
+            const auto removes = (chosen && ! rollDrag.has_value() && hoverRoll == here) || (erasing && hoverErasable.roll == here);
+            g.setColour (removes ? removalColour : inkColour);
+            drawRollSign (g, shape->right, shape->top, shape->bottom);
+        }
+    }
+
+    // Faintly, where a click would mark one, over all the notes there, or the drag would, over those it covers
+    std::optional<std::pair<std::pair<int, double>, RollRange>> hint;
+
+    if (rollDrag.has_value() && isRollChosen())
+        hint = { { rollDrag->measure, rollDrag->beat }, rollDrag->fromStep == rollDrag->toStep ? RollRange {}
+                                                                                                : RollRange { juce::jmin (rollDrag->fromStep, rollDrag->toStep),
+                                                                                                              juce::jmax (rollDrag->fromStep, rollDrag->toStep) } };
+    else if (chosen && hoverRoll.has_value() && ! score.getRoll (part, hoverRoll->first, hoverRoll->second).has_value())
+        hint = { *hoverRoll, RollRange {} };
+
+    if (hint.has_value() && hint->first.first == measure)
+    {
+        if (const auto shape = getRollShape (measure, hint->first.second, hint->second))
+        {
+            g.setColour (hoverColour);
+            drawRollSign (g, shape->right, shape->top, shape->bottom);
+        }
+    }
+
+    g.setColour (inkColour);
 }
 
 std::optional<music::Articulation> StaffView::getChosenArticulation() const
@@ -5100,6 +5245,19 @@ void StaffView::mouseMove (const juce::MouseEvent& e)
         return;
     }
 
+    // With the rolled chord chosen, it shows faintly where a click would mark one, or the one a click would take out is red.
+    if (isRollChosen())
+    {
+        if (const auto point = getRollPointAt (e.position); point != hoverRoll)
+        {
+            hoverRoll = point;
+            hoverHintHidden = false;
+            repaint();
+        }
+
+        return;
+    }
+
     // With an articulation chosen, it shows faintly where a click would mark it, or the one a click would take out is red.
     if (getChosenArticulation().has_value())
     {
@@ -5205,6 +5363,9 @@ void StaffView::mouseExit (const juce::MouseEvent&)
         repaint();
 
     if (std::exchange (hoverArticulation, std::nullopt).has_value())
+        repaint();
+
+    if (std::exchange (hoverRoll, std::nullopt).has_value())
         repaint();
 
     if (hoverRepeat.has_value())
@@ -5411,6 +5572,19 @@ void StaffView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
+    // With the rolled chord chosen, a click marks one over all the notes there, or takes it out,
+    // and a drag up or down over the notes marks one over those it covers, when the mouse is let go.
+    if (isRollChosen())
+    {
+        if (const auto point = getRollPointAt (e.position))
+        {
+            const auto step = getStepAt (e.position.y);
+            rollDrag = RollDrag { point->first, point->second, step, step };
+        }
+
+        return;
+    }
+
     // With an articulation chosen, a click marks it on the notes there, or takes it out, when the mouse is let go.
     if (getChosenArticulation().has_value())
     {
@@ -5491,6 +5665,19 @@ void StaffView::mouseDrag (const juce::MouseEvent& e)
         eraseAlong (lastErasePoint, e.position);
         lastErasePoint = e.position;
         setHoverErasable (findErasableAt (e.position));
+        return;
+    }
+
+    // A rolled chord being marked covers the lines and spaces dragged over.
+    if (rollDrag.has_value())
+    {
+        if (const auto step = getStepAt (e.position.y); step != rollDrag->toStep && e.mouseWasDraggedSinceMouseDown())
+        {
+            rollDrag->toStep = step;
+            hoverHintHidden = false;
+            repaint();
+        }
+
         return;
     }
 
@@ -5952,6 +6139,29 @@ void StaffView::mouseUp (const juce::MouseEvent& e)
     if (pressedPoint.has_value() && getChosenTempo().has_value() && ! e.mouseWasDraggedSinceMouseDown())
     {
         clickTempo (*pressedPoint);
+        return;
+    }
+
+    if (const auto rolled = std::exchange (rollDrag, std::nullopt); rolled.has_value() && isRollChosen())
+    {
+        // A click takes out the one there, or marks one over all the notes there; a drag marks
+        // one over the notes dragged over, in place of the one there, if it covers any.
+        if (rolled->fromStep == rolled->toStep)
+        {
+            score.setRoll (part, rolled->measure, rolled->beat,
+                           score.getRoll (part, rolled->measure, rolled->beat).has_value() ? std::nullopt : std::optional (RollRange {}));
+        }
+        else
+        {
+            const RollRange range { juce::jmin (rolled->fromStep, rolled->toStep), juce::jmax (rolled->fromStep, rolled->toStep) };
+
+            if (getRollShape (rolled->measure, rolled->beat, range).has_value())
+                score.setRoll (part, rolled->measure, rolled->beat, range);
+        }
+
+        // Show what the click did, rather than what another click would do.
+        hoverHintHidden = true;
+        repaint();
         return;
     }
 
@@ -6529,6 +6739,10 @@ StaffView::Erasable StaffView::findErasableAt (juce::Point<float> point) const
     // A rit. or a tempo, anywhere over its words
     found.tempo = findTempoMarkAt (point);
 
+    // A rolled chord's wavy line
+    if (const auto roll = findRollAt (point))
+        found.roll = roll;
+
     // A tenuto, staccato dot or accent, over it, rather than the notes it's on
     if (const auto articulation = findArticulationAt (point))
     {
@@ -6595,6 +6809,9 @@ void StaffView::eraseAt (juce::Point<float> point)
 
     if (found.fermata.has_value())
         score.setFermata (part, std::get<0> (*found.fermata), std::get<1> (*found.fermata), std::get<2> (*found.fermata), false);
+
+    if (found.roll.has_value())
+        score.setRoll (part, found.roll->first, found.roll->second, std::nullopt);
 
     if (found.articulation.has_value())
     {

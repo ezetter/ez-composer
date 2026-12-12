@@ -201,6 +201,20 @@ struct SlurMark
 /** A time the sustain pedal is held down in one of a score's parts, from when it goes down to when
     it comes up, in beats from the start of the score.
 */
+/** The notes a rolled chord's mark covers, of those starting where it is: by their lines and
+    spaces, as music::Pitch::step has them, from the lowest to the highest, on either staff, or
+    all of them.
+*/
+struct RollRange
+{
+    int low = std::numeric_limits<int>::min(), high = std::numeric_limits<int>::max();
+
+    bool coversAll() const noexcept { return low == std::numeric_limits<int>::min() && high == std::numeric_limits<int>::max(); }
+    bool covers (int step) const noexcept { return step >= low && step <= high; }
+
+    bool operator== (const RollRange&) const = default;
+};
+
 struct PedalSpan
 {
     double start;
@@ -1063,6 +1077,19 @@ public:
     bool hasFermatas (int part, Staff, juce::Range<int> measures) const;
 
     //==============================================================================
+    /** The rolled chord marked at a beat of a measure in a part, if there is one: the notes
+        starting there that it covers, on both staves, which are played one after another,
+        from the bottom up. It's kept if the notes go, but only counts for the notes there.
+    */
+    std::optional<RollRange> getRoll (int part, int measure, double beat) const;
+
+    /** The rolled chords marked in a measure, by beat */
+    std::vector<std::pair<double, RollRange>> getRolls (int part, int measure) const;
+
+    /** Marks a rolled chord at a beat, covering some of the notes there or all of them, or takes it out. */
+    void setRoll (int part, int measure, double beat, std::optional<RollRange>);
+
+    //==============================================================================
     /** The measure's chord, or null if it doesn't have one. A measure whose chords last half or
         a third of it has two or three, in order: the first's index 0, the second's 1, and the
         third's 2. One kept for a time signature it fits isn't there till then.
@@ -1297,6 +1324,7 @@ private:
         std::array<std::array<std::optional<SlurStart>, maxSlotsPerMeasure>, 2> slurs;     // by staff, starting at each 64th
         std::array<juce::uint8, maxSlotsPerMeasure> pedalMarks {};                 // at each 64th: pedalUp, then pedalDown, or neither
         std::array<std::array<bool, maxSlotsPerMeasure>, 2> fermatas {};          // by staff, over what starts at each 64th
+        std::array<std::optional<RollRange>, maxSlotsPerMeasure> rolls {};       // a rolled chord's mark, at each 64th
         std::optional<MeasureChord> chord;          // the measure's, or its first half's or third's
         std::optional<MeasureChord> secondChord;    // the second half's or third's, when the first lasts half or a third of the measure
         std::optional<MeasureChord> thirdChord;     // the last third's, or the third quarter's

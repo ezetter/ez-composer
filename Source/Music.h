@@ -337,6 +337,11 @@ namespace music
     */
     enum class Articulation { tenuto, staccato, accent };
 
+    /** A rolled chord's wavy line, before the notes it rolls: played one after another, from the
+        bottom up, quickly.
+    */
+    enum class Roll { rolled };
+
     /** How much longer a tenuto note sounds than it's written, and how much louder, in velocity. */
     constexpr double tenutoHold = 1.15;
     constexpr int tenutoVelocityBump = 6;
@@ -344,5 +349,5 @@ namespace music
     /** Something marked on the score to say how it's played: a dynamic, a hairpin, a slur, the
         pedal, a repeat sign, a tempo mark, a fermata, a change of time signature, or an articulation.
     */
-    using Marking = std::variant<Dynamic, Hairpin, Pedal, Repeat, Slur, Tempo, Fermata, TimeSignature, Articulation>;
+    using Marking = std::variant<Dynamic, Hairpin, Pedal, Repeat, Slur, Tempo, Fermata, TimeSignature, Articulation, Roll>;
 }

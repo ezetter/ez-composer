@@ -56,6 +56,10 @@ namespace
                        ? juce::String ("Staccato: the note is played short and detached, as with staccato under Notes. Click a note to mark it, or click one to remove it.")
                        : juce::String ("Accent: the note is played a dynamic louder, mf as f. Click a note to mark it, or click one to remove it.");
 
+        if (std::holds_alternative<music::Roll> (marking))
+            return "Rolled chord: the notes are played one after another, from the bottom up. Click a chord to roll all its notes, on both staves, "
+                   "or drag up or down over it to roll only the notes you drag over. Click one to remove it.";
+
         if (std::holds_alternative<music::Fermata> (marking))
             return "Fermata: the note or rest under it is held half as long again, every instrument waiting for it. Click a note or rest to mark it, or click one to remove it.";
 
@@ -91,7 +95,8 @@ DynamicPicker::DynamicPicker()
                          : i == numDynamics + 10 ? music::Marking (music::TimeSignature::fourFour)
                          : i == numDynamics + 11 ? music::Marking (music::Articulation::tenuto)
                          : i == numDynamics + 12 ? music::Marking (music::Articulation::staccato)
-                                                 : music::Marking (music::Articulation::accent);
+                         : i == numDynamics + 13 ? music::Marking (music::Articulation::accent)
+                                                 : music::Marking (music::Roll::rolled);
         auto& button = buttons[i];
         button = std::make_unique<MarkingButton> (glyphs, shown);
         button->setTooltip (describe (shown));
@@ -199,7 +204,8 @@ DynamicPicker::Group DynamicPicker::getGroup (const music::Marking& marking)
 {
     return std::holds_alternative<music::Repeat> (marking)                                                   ? Group::flow
          : std::holds_alternative<music::Tempo> (marking) || std::holds_alternative<music::TimeSignature> (marking) ? Group::tempo
-         : std::holds_alternative<music::Fermata> (marking) || std::holds_alternative<music::Articulation> (marking) ? Group::articulation
+         : std::holds_alternative<music::Fermata> (marking) || std::holds_alternative<music::Articulation> (marking)
+               || std::holds_alternative<music::Roll> (marking)                                                    ? Group::articulation
          : std::holds_alternative<music::Pedal> (marking)                                                    ? Group::pedal
                                                                                                              : Group::dynamics;
 }
@@ -332,6 +338,25 @@ void DynamicPicker::MarkingButton::paintButton (juce::Graphics& g, bool highligh
                                                                           : Smufl::articAccentAbove;
         const auto mark = glyphs.getPath (glyph).getBounds();
         glyphs.draw (g, glyph, { centre.x - mark.getCentreX(), centre.y - 0.9f * glyphStaffSpace - mark.getCentreY() });
+        return;
+    }
+
+    // A rolled chord: the wavy line, upright, beside three noteheads stacked up
+    if (std::holds_alternative<music::Roll> (marking))
+    {
+        const auto& segment = glyphs.getPath (Smufl::wiggleArpeggiatoUp);
+        const auto segmentLength = 1.02f * glyphStaffSpace;
+        const auto bottom = centre.y + 1.5f * segmentLength;
+
+        for (int i = 0; i < 3; ++i)
+            g.fillPath (segment, juce::AffineTransform::rotation (-juce::MathConstants<float>::halfPi)
+                                     .translated (centre.x - 0.6f * glyphStaffSpace, bottom - (float) i * segmentLength));
+
+        const auto head = glyphs.getPath (Smufl::noteheadBlack).getBounds();
+
+        for (auto dy : { -1.0f, 0.0f, 1.0f })
+            glyphs.draw (g, Smufl::noteheadBlack, { centre.x + 0.4f * glyphStaffSpace - head.getX(), centre.y + dy * glyphStaffSpace - head.getCentreY() });
+
         return;
     }
 

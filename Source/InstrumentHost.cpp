@@ -682,6 +682,47 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
         const auto start = (double) score.getMeasureStart (measure);
         const auto content = getMeasureContent (score, part, measure);
 
+        // The rolled chords marked: for each, the notes it covers on both staves, in either
+        // voice, from the bottom up, each starting a little after the one below it
+        std::vector<std::pair<double, std::vector<int>>> rolls;
+
+        for (const auto& [beat, range] : score.getRolls (part, measure))
+        {
+            std::vector<int> covered;
+
+            for (const auto& staffContent : content.staves)
+                for (const auto& event : staffContent.events)
+                    if (std::abs (event.onset - beat) < 0.5 / Score::slotsPerBeat)
+                        for (const auto& tone : event.tones)
+                            if (range.covers (tone.pitch.step))
+                                covered.push_back (tone.midi);
+
+            for (const auto& second : content.secondVoices)
+                if (second.has_value())
+                    for (const auto& event : second->events)
+                        if (std::abs (event.onset - beat) < 0.5 / Score::slotsPerBeat)
+                            for (const auto& tone : event.tones)
+                                if (range.covers (tone.pitch.step))
+                                    covered.push_back (tone.midi);
+
+            std::sort (covered.begin(), covered.end());
+            covered.erase (std::unique (covered.begin(), covered.end()), covered.end());
+
+            if (covered.size() > 1)
+                rolls.push_back ({ beat, std::move (covered) });
+        }
+
+        const auto getRollDelay = [&] (const StaffEvent& event, const music::Tone& tone) -> std::optional<double>
+        {
+            for (const auto& [beat, covered] : rolls)
+                if (std::abs (event.onset - beat) < 0.5 / Score::slotsPerBeat)
+                    if (const auto at = std::find (covered.begin(), covered.end(), tone.midi); at != covered.end()
+                        && score.getRoll (part, measure, beat)->covers (tone.pitch.step))
+                        return (double) (at - covered.begin()) * rolledChordSpread;
+
+            return {};
+        };
+
         // Each staff's first voice, then the second, where it has one
         for (size_t lane = 0; lane < 2 * content.staves.size(); ++lane)
         {
@@ -742,7 +783,9 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
                     else
                     {
                         index = soundings.size();
-                        soundings.push_back ({ tone.midi, onset + (double) toneIndex * spread, end, velocity, event.tenuto });
+                        // A rolled chord marked on it rolls it with the notes it covers on the other staff too.
+                        const auto delay = getRollDelay (event, tone).value_or ((double) toneIndex * spread);
+                        soundings.push_back ({ tone.midi, onset + delay, end, velocity, event.tenuto });
                     }
 
                     const auto& tied = staff.tiedNotes;

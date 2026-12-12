@@ -12,7 +12,7 @@
 /** Small buttons, side by side, showing the dynamics from ppp to fff, then a crescendo and a
     decrescendo hairpin, then a slur, then the sustain pedal, then start and end repeat signs and
     first and second endings, then a fermata, rit. and a tempo, then a time signature, then tenuto,
-    staccato and accent, for choosing one for the score to mark. Clicking the chosen one again goes
+    staccato, accent and a rolled chord, for choosing one for the score to mark. Clicking the chosen one again goes
     back to none. The time signature button opens a box for choosing 2/4, 3/4 or 4/4 first, and
     shows the one chosen. Only one group shows at a time: the dynamics, hairpins and slur, the
     repeat signs and endings, the tempo marks and time signature, the fermata and articulations,
@@ -68,7 +68,7 @@ private:
     void chooseTimeSignature (MarkingButton&);
 
     MusicGlyphs glyphs;
-    std::array<std::unique_ptr<MarkingButton>, music::allDynamics.size() + 14> buttons;
+    std::array<std::unique_ptr<MarkingButton>, music::allDynamics.size() + 15> buttons;
 
     /** Whether a button has more space before it, apart from those before it in its group */
     static bool startsSubgroup (const music::Marking&);
