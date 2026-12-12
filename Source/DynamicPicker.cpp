@@ -45,6 +45,9 @@ namespace
                        ? juce::String ("rit. (ritardando): slowing down steadily, by a quarter each measure, until an a tempo or a repeat sign. Click a beat on the staves to mark it, or click one to remove it.")
                        : juce::String ("a tempo: back to the tempo set, after a rit. Click a beat on the staves to mark it, or click one to remove it.");
 
+        if (std::holds_alternative<music::Fermata> (marking))
+            return "Fermata: the note or rest under it is held half as long again, every instrument waiting for it. Click a note or rest to mark it, or click one to remove it.";
+
         if (std::holds_alternative<music::Slur> (marking))
             return "Slur: its notes are played legato, and the last a little detached. Drag from one note to another on a staff to mark one, or click one to remove it.";
 
@@ -71,7 +74,8 @@ DynamicPicker::DynamicPicker()
                          : i == numDynamics + 4 ? music::Marking (music::Repeat::start)
                          : i == numDynamics + 5 ? music::Marking (music::Repeat::end)
                          : i == numDynamics + 6 ? music::Marking (music::Repeat::endings)
-                         : i == numDynamics + 7 ? music::Marking (music::Tempo::ritardando)
+                         : i == numDynamics + 7 ? music::Marking (music::Fermata::fermata)
+                         : i == numDynamics + 8 ? music::Marking (music::Tempo::ritardando)
                                                 : music::Marking (music::Tempo::aTempo);
         auto& button = buttons[i];
         button = std::make_unique<MarkingButton> (glyphs, shown);
@@ -100,9 +104,10 @@ void DynamicPicker::setChoice (std::optional<music::Marking> newChoice)
 
 DynamicPicker::Group DynamicPicker::getGroup (const music::Marking& marking)
 {
-    return std::holds_alternative<music::Repeat> (marking) || std::holds_alternative<music::Tempo> (marking) ? Group::flow
-         : std::holds_alternative<music::Pedal> (marking)  ? Group::pedal
-                                                           : Group::dynamics;
+    return std::holds_alternative<music::Repeat> (marking)                                                   ? Group::flow
+         : std::holds_alternative<music::Tempo> (marking) || std::holds_alternative<music::Fermata> (marking) ? Group::tempo
+         : std::holds_alternative<music::Pedal> (marking)                                                    ? Group::pedal
+                                                                                                             : Group::dynamics;
 }
 
 void DynamicPicker::showGroup (Group group)
@@ -119,13 +124,13 @@ void DynamicPicker::showGroup (Group group)
 juce::Rectangle<int> DynamicPicker::getIdealBounds() const
 {
     // The dynamics have the hairpins a little apart after them, and the slur a little apart after
-    // those, and the repeat signs have the tempo marks a little apart after them.
+    // those, and the fermata has the tempo marks a little apart after it.
     auto count = 0;
 
     for (const auto& button : buttons)
         count += getGroup (button->marking) == shownGroup ? 1 : 0;
 
-    return { count * buttonWidth + juce::jmax (0, count - 1) * gap + (shownGroup == Group::dynamics ? 2 * groupGap : shownGroup == Group::flow ? groupGap : 0), buttonHeight };
+    return { count * buttonWidth + juce::jmax (0, count - 1) * gap + (shownGroup == Group::dynamics ? 2 * groupGap : shownGroup == Group::tempo ? groupGap : 0), buttonHeight };
 }
 
 void DynamicPicker::resized()
@@ -210,6 +215,14 @@ void DynamicPicker::MarkingButton::paintButton (juce::Graphics& g, bool highligh
         for (auto dy : { -0.17f, 0.17f })
             g.fillEllipse (juce::Rectangle<float> (3.0f, 3.0f).withCentre ({ dotX + direction * 0.5f, area.getCentreY() + dy * area.getHeight() }));
 
+        return;
+    }
+
+    // A fermata: the arc with its dot, centred across the button and halfway down
+    if (std::holds_alternative<music::Fermata> (marking))
+    {
+        const auto glyphBounds = glyphs.getPath (Smufl::fermataAbove).getBounds();
+        glyphs.draw (g, Smufl::fermataAbove, centre - glyphBounds.getCentre());
         return;
     }
 

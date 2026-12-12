@@ -236,6 +236,11 @@ public:
     /** Puts another map's beats on the end of this one's, from a beat and number of seconds. */
     void append (const TempoMap&, double beat, double seconds);
 
+    /** Makes the beats from one to another take some times as long, as a fermata does, and
+        everything after them come that much later, the tempo carrying on after them as it was.
+    */
+    void hold (double from, double to, double factor);
+
     /** How much a rit. slows the tempo each measure, and the slowest it goes. */
     static constexpr double slowingPerMeasure = 0.25, slowestBeatsPerMinute = 20.0;
 
@@ -250,6 +255,9 @@ private:
     };
 
     const Segment& getSegmentAt (double beat) const;
+
+    /** Starts a segment at a beat, going on as the one it's in does, unless one starts there already. */
+    void splitAt (double beat);
     static double getSecondsInto (const Segment&, double beats);
 
     std::vector<Segment> segments;
@@ -957,9 +965,28 @@ public:
     /** How the score's beats are spread out in time as it plays. From a rit., it slows down
         steadily, by TempoMap::slowingPerMeasure each measure, until an a tempo, a repeat sign or
         the end puts it back to the score's tempo. An a tempo without a rit. before it changes
-        nothing.
+        nothing. While a note or rest with a fermata lasts, every part waits for it: the beats
+        take music::fermataHold times as long.
     */
     TempoMap getTempoMap() const;
+
+    //==============================================================================
+    /** Whether a fermata's marked over what starts at a beat of a measure on a part's staff: a
+        note, chord or rest, in either voice. One whose notes and rests there have gone doesn't
+        count, and isn't shown, but is kept, as notes are in a shorter time signature.
+    */
+    bool hasFermata (int part, Staff, int measure, double beat) const;
+
+    /** Marks a fermata over what starts at a beat on a staff, if anything does, or takes it out. */
+    void setFermata (int part, Staff, int measure, double beat, bool);
+
+    /** How many beats what starts at a beat on a staff lasts as it's played: the longest note,
+        chord or rest starting there, in either voice, or 0 if nothing does.
+    */
+    double getLengthStartingAt (int part, Staff, int measure, double beat) const;
+
+    /** Whether a part has any fermatas on a staff, in some measures. */
+    bool hasFermatas (int part, Staff, juce::Range<int> measures) const;
 
     //==============================================================================
     /** The measure's chord, or null if it doesn't have one. A measure whose chords last half or
@@ -1193,6 +1220,7 @@ private:
         std::array<std::optional<HairpinStart>, maxSlotsPerMeasure> hairpins;      // starting at each 64th
         std::array<std::array<std::optional<SlurStart>, maxSlotsPerMeasure>, 2> slurs;     // by staff, starting at each 64th
         std::array<juce::uint8, maxSlotsPerMeasure> pedalMarks {};                 // at each 64th: pedalUp, then pedalDown, or neither
+        std::array<std::array<bool, maxSlotsPerMeasure>, 2> fermatas {};          // by staff, over what starts at each 64th
         std::optional<MeasureChord> chord;          // the measure's, or its first half's or third's
         std::optional<MeasureChord> secondChord;    // the second half's or third's, when the first lasts half or a third of the measure
         std::optional<MeasureChord> thirdChord;     // the last third's, or the third quarter's

@@ -34,6 +34,7 @@ namespace
     constexpr float staffHeight = 4.0f;
     constexpr float staffGap = 7.0f;            // from the treble staff's bottom line to the bass staff's top line
     constexpr float tempoFontHeight = 15.0f;
+    constexpr float fermataRoom = 2.0f;         // made over the treble staff, or under the bass, for fermatas, in staff spaces
     constexpr float noteRoom = 6.0f;            // above and below the system, for clicking in notes on ledger lines
 
     // Above the staves: the chord names, just clear of the notes, with the chord buttons over them.
@@ -426,17 +427,17 @@ juce::Range<int> StaffView::getStavesRange() const
 
 float StaffView::getSymbolOffset() const
 {
-    // Over the endings' brackets, if there are any
+    // Over the endings' brackets, if there are any, and the fermatas
     if (score.hasEndings())
         return getEndingOffset() + 0.7f;
 
-    return juce::jmax (2.0f, reachAbove + 1.8f);
+    return juce::jmax (2.0f, reachAbove + 1.8f + (fermatasAbove ? fermataRoom : 0.0f));
 }
 
 float StaffView::getEndingOffset() const
 {
-    // Clear of the notes, and the measure numbers
-    return juce::jmax (3.1f, reachAbove + 2.0f);
+    // Clear of the notes, the fermatas, and the measure numbers
+    return juce::jmax (3.1f, reachAbove + 2.0f + (fermatasAbove ? fermataRoom : 0.0f));
 }
 
 float StaffView::getChordButtonOffset() const
@@ -448,9 +449,10 @@ float StaffView::getChordButtonOffset() const
 
 float StaffView::getNumeralOffset() const
 {
-    // Without the numerals, the pedal marks go just under the notes.
-    return chordControlsShown ? juce::jmax (4.0f, reachBelow + 3.4f)
-                              : juce::jmax (1.0f, reachBelow + 0.6f);
+    // Without the numerals, the pedal marks go just under the notes, and the fermatas.
+    const auto below = reachBelow + (fermatasBelow ? fermataRoom : 0.0f);
+    return chordControlsShown ? juce::jmax (4.0f, below + 3.4f)
+                              : juce::jmax (1.0f, below + 0.6f);
 }
 
 float StaffView::getMarginAbove() const
@@ -529,6 +531,7 @@ void StaffView::setMarking (std::optional<music::Marking> newMarking)
     hoverSlur.reset();
     slurDrag.reset();
     hoverRepeat.reset();
+    hoverFermata.reset();
     setMouseCursor (juce::MouseCursor::NormalCursor);
     setHoverNote ({});
     setHoverRest ({});
@@ -1670,6 +1673,11 @@ std::optional<music::Tempo> StaffView::getChosenTempo() const
     return {};
 }
 
+bool StaffView::isFermataChosen() const
+{
+    return marking.has_value() && std::holds_alternative<music::Fermata> (*marking);
+}
+
 std::optional<music::Repeat> StaffView::getChosenRepeat() const
 {
     if (marking.has_value())
@@ -1924,6 +1932,10 @@ void StaffView::updateLayout()
 
         measureLayouts.push_back (std::move (layout));
     }
+
+    // Room for the fermatas, over the treble staff and under the bass, on the measures shown
+    fermatasAbove = score.hasFermatas (part, Staff::treble, getShownMeasures());
+    fermatasBelow = score.hasFermatas (part, Staff::bass, getShownMeasures());
 
     if (pageLine.has_value())
         layOutLine();
@@ -2555,6 +2567,7 @@ void StaffView::paint (juce::Graphics& g)
 
     drawEndings (g);
     drawTempoMarks (g);
+    drawFermatas (g);
 
     // A repeat sign, faintly, where a click would mark it
     if (const auto type = getChosenRepeat(); type.has_value() && *type != music::Repeat::endings && hoverRepeat.has_value() && ! hoverHintHidden
@@ -2710,6 +2723,114 @@ void StaffView::clickTempo (std::pair<int, double> point)
     // Show what the click did, rather than what another click would do.
     hoverHintHidden = true;
     repaint();
+}
+
+juce::Rectangle<float> StaffView::getFermataBounds (const FermataPoint& point) const
+{
+    // Centred over the notehead, just clear of the music on its side: over the treble staff, or
+    // under the bass, with the arc's open side towards the notes.
+    const auto above = point.staff == Staff::treble;
+    const auto glyph = glyphs.getPath (above ? Smufl::fermataAbove : Smufl::fermataBelow).getBounds();
+    const auto x = getOnsetX (point.measure, point.beat);
+
+    if (above)
+    {
+        const auto bottom = getStaffTop (Staff::treble) - juce::jmax (0.8f, reachAbove + 0.5f) * staffSpace;
+        return glyph.withPosition (x - glyph.getWidth() / 2.0f, bottom - glyph.getHeight());
+    }
+
+    const auto top = getStaffTop (Staff::bass) + (staffHeight + juce::jmax (0.8f, reachBelow + 0.5f)) * staffSpace;
+    return glyph.withPosition (x - glyph.getWidth() / 2.0f, top);
+}
+
+void StaffView::drawFermatas (juce::Graphics& g) const
+{
+    const auto draw = [&] (const FermataPoint& point)
+    {
+        const auto glyph = point.staff == Staff::treble ? Smufl::fermataAbove : Smufl::fermataBelow;
+        const auto bounds = getFermataBounds (point);
+        const auto path = glyphs.getPath (glyph).getBounds();
+        glyphs.draw (g, glyph, bounds.getPosition() - path.getPosition());
+    };
+
+    const auto shown = getShownMeasures();
+    const auto chosen = isFermataChosen() && ! hoverHintHidden;
+
+    for (auto measure = shown.getStart(); measure < shown.getEnd() && measure < score.getNumMeasures(); ++measure)
+    {
+        for (auto staff : { Staff::treble, Staff::bass })
+        {
+            for (int slot = 0; slot < score.getBeatsPerMeasure() * Score::slotsPerBeat; ++slot)
+            {
+                const FermataPoint point { staff, measure, (double) slot / Score::slotsPerBeat };
+
+                if (! score.hasFermata (part, staff, measure, point.beat))
+                    continue;
+
+                // Under the eraser, or where a click would take it out, it's red.
+                const auto underEraser = erasing && hoverErasable.fermata == std::tuple { staff, measure, point.beat };
+                g.setColour (underEraser || (chosen && hoverFermata == point) ? removalColour : inkColour);
+                draw (point);
+            }
+        }
+    }
+
+    // Faintly, where a click would mark one
+    if (chosen && hoverFermata.has_value() && ! score.hasFermata (part, hoverFermata->staff, hoverFermata->measure, hoverFermata->beat))
+    {
+        g.setColour (hoverColour);
+        draw (*hoverFermata);
+    }
+
+    g.setColour (inkColour);
+}
+
+std::optional<StaffView::FermataPoint> StaffView::findFermataAt (juce::Point<float> point) const
+{
+    const auto measure = findMeasure (point.x);
+
+    for (auto m = juce::jmax (getShownMeasures().getStart(), measure - 1); measure >= 0 && m <= measure + 1 && m < getShownMeasures().getEnd(); ++m)
+        for (auto staff : { Staff::treble, Staff::bass })
+            for (int slot = 0; slot < score.getBeatsPerMeasure() * Score::slotsPerBeat; ++slot)
+                if (const FermataPoint at { staff, m, (double) slot / Score::slotsPerBeat }; score.hasFermata (part, staff, m, at.beat)
+                    && getFermataBounds (at).expanded (0.3f * staffSpace).contains (point))
+                    return at;
+
+    return {};
+}
+
+std::optional<StaffView::FermataPoint> StaffView::getFermataPointAt (juce::Point<float> point) const
+{
+    // Over one marked, the click takes it out.
+    if (const auto marked = findFermataAt (point))
+        return marked;
+
+    const auto measure = findMeasure (point.x);
+
+    if (measure < 0 || ! isInClickRange (point))
+        return {};
+
+    // Over what starts nearest across the measure, on the staff nearer the point
+    const auto staff = point.y < getMarkingCentreY() ? Staff::treble : Staff::bass;
+    std::optional<FermataPoint> nearest;
+    auto nearestDistance = std::numeric_limits<float>::max();
+
+    for (const auto* content : measureLayouts[(size_t) measure].content.getVoices (staff))
+    {
+        for (const auto& event : content->events)
+        {
+            if (event.onset >= score.getBeatsPerMeasure())
+                continue;
+
+            if (const auto distance = std::abs (getOnsetX (measure, event.onset) - point.x); distance < nearestDistance)
+            {
+                nearest = FermataPoint { staff, measure, event.onset };
+                nearestDistance = distance;
+            }
+        }
+    }
+
+    return nearest;
 }
 
 void StaffView::drawEndings (juce::Graphics& g) const
@@ -4705,6 +4826,19 @@ void StaffView::mouseMove (const juce::MouseEvent& e)
         return;
     }
 
+    // With the fermata chosen, it shows faintly where a click would mark one, or the one a click would take out is red.
+    if (isFermataChosen())
+    {
+        if (const auto point = getFermataPointAt (e.position); point != hoverFermata)
+        {
+            hoverFermata = point;
+            hoverHintHidden = false;
+            repaint();
+        }
+
+        return;
+    }
+
     // With a tempo mark chosen, it shows faintly where a click would mark it, or the one a click would take out is red.
     if (getChosenTempo().has_value())
     {
@@ -4779,6 +4913,9 @@ void StaffView::mouseExit (const juce::MouseEvent&)
     setHoverNote ({});
     setHoverRest ({});
     setHoverMarkPoint ({});
+
+    if (std::exchange (hoverFermata, std::nullopt).has_value())
+        repaint();
 
     if (hoverRepeat.has_value())
     {
@@ -4981,6 +5118,13 @@ void StaffView::mouseDown (const juce::MouseEvent& e)
     if (getChosenTempo().has_value())
     {
         pressedDynamic = getTempoPointAt (e.position);
+        return;
+    }
+
+    // With the fermata chosen, a click marks one over what's there, or takes it out, when the mouse is let go.
+    if (isFermataChosen())
+    {
+        pressedFermata = getFermataPointAt (e.position);
         return;
     }
 
@@ -5498,6 +5642,16 @@ void StaffView::mouseUp (const juce::MouseEvent& e)
     if (pressedPoint.has_value() && getChosenTempo().has_value() && ! e.mouseWasDraggedSinceMouseDown())
     {
         clickTempo (*pressedPoint);
+        return;
+    }
+
+    if (const auto fermata = std::exchange (pressedFermata, std::nullopt); fermata.has_value() && isFermataChosen() && ! e.mouseWasDraggedSinceMouseDown())
+    {
+        score.setFermata (part, fermata->staff, fermata->measure, fermata->beat, ! score.hasFermata (part, fermata->staff, fermata->measure, fermata->beat));
+
+        // Show what the click did, rather than what another click would do.
+        hoverHintHidden = true;
+        repaint();
         return;
     }
 
@@ -6045,6 +6199,10 @@ StaffView::Erasable StaffView::findErasableAt (juce::Point<float> point) const
     // A rit. or a tempo, anywhere over its words
     found.tempo = findTempoMarkAt (point);
 
+    // A fermata, anywhere over it
+    if (const auto fermata = findFermataAt (point))
+        found.fermata = std::tuple { fermata->staff, fermata->measure, fermata->beat };
+
     // An ending's bracket, anywhere along its line or hooks
     if (const auto lineY = getStaffTop (Staff::treble) - getEndingOffset() * staffSpace;
         point.y >= lineY - 0.6f * staffSpace && point.y <= lineY + 1.3f * staffSpace)
@@ -6096,6 +6254,9 @@ void StaffView::eraseAt (juce::Point<float> point)
 
     if (found.tempo.has_value())
         score.setTempoMark (found.tempo->first, found.tempo->second, std::nullopt);
+
+    if (found.fermata.has_value())
+        score.setFermata (part, std::get<0> (*found.fermata), std::get<1> (*found.fermata), std::get<2> (*found.fermata), false);
 
     if (found.repeat.has_value())
     {

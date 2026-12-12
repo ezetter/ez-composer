@@ -310,8 +310,16 @@ namespace music
     /** What a tempo mark says, as written over the staves: "rit." or "a tempo". */
     inline const char* getTempoText (Tempo tempo) { return tempo == Tempo::ritardando ? "rit." : "a tempo"; }
 
-    /** Something marked on the score to say how it's played: a dynamic, a hairpin, a slur, the
-        pedal, a repeat sign, or a tempo mark.
+    /** A fermata: an arc with a dot under it, over a note or rest, or under one on the lower
+        staff, holding it on longer than it's written, the music waiting for it.
     */
-    using Marking = std::variant<Dynamic, Hairpin, Pedal, Repeat, Slur, Tempo>;
+    enum class Fermata { fermata };
+
+    /** How much longer a fermata holds its note: half as long again. */
+    constexpr double fermataHold = 1.5;
+
+    /** Something marked on the score to say how it's played: a dynamic, a hairpin, a slur, the
+        pedal, a repeat sign, a tempo mark, or a fermata.
+    */
+    using Marking = std::variant<Dynamic, Hairpin, Pedal, Repeat, Slur, Tempo, Fermata>;
 }

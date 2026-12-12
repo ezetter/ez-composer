@@ -602,8 +602,9 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse)
     notationGroupBox.addItem ("Rests", (int) NotationGroup::rests + 1);
     notationGroupBox.addItem ("Dynamics", (int) NotationGroup::dynamics + 1);
     notationGroupBox.addItem ("Flow", (int) NotationGroup::flow + 1);
+    notationGroupBox.addItem ("Tempo", (int) NotationGroup::tempo + 1);
     notationGroupBox.addItem ("Pedal", (int) NotationGroup::pedal + 1);
-    notationGroupBox.setTooltip ("Which notation controls show: note lengths, staccato and tuplets; rests; dynamics, hairpins and slurs; repeats, endings, rit. and a tempo; or the pedal");
+    notationGroupBox.setTooltip ("Which notation controls show: note lengths, staccato and tuplets; rests; dynamics, hairpins and slurs; repeats and endings; fermatas, rit. and a tempo; or the pedal");
     notationGroupBox.setWantsKeyboardFocus (false);
     notationGroupBox.setLookAndFeel (&tileComboBoxLookAndFeel);
     notationGroupBox.setColour (juce::ComboBox::textColourId, juce::Colour (0xff1b1b1b));
@@ -678,7 +679,7 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse)
     addAndMakeVisible (dynamicPicker);
 
     // Only the notation controls shown last are visible.
-    showNotationGroup ((NotationGroup) juce::jlimit (0, (int) NotationGroup::rests, settings.getIntValue (notationGroupKey, 0)));
+    showNotationGroup ((NotationGroup) juce::jlimit (0, (int) NotationGroup::tempo, settings.getIntValue (notationGroupKey, 0)));
     addAndMakeVisible (eraserButton);
     addAndMakeVisible (selectButton);
 
@@ -2444,6 +2445,7 @@ void MainComponent::setMarking (std::optional<music::Marking> marking)
     // Its group shows, if it doesn't already.
     dynamicPicker.setChoice (marking);
     showNotationGroup (DynamicPicker::getGroup (*marking) == DynamicPicker::Group::flow    ? NotationGroup::flow
+                     : DynamicPicker::getGroup (*marking) == DynamicPicker::Group::tempo   ? NotationGroup::tempo
                      : DynamicPicker::getGroup (*marking) == DynamicPicker::Group::pedal   ? NotationGroup::pedal
                                                                                             : NotationGroup::dynamics);
     showLengthChoice (false);
@@ -4850,6 +4852,7 @@ void MainComponent::showNotationGroup (NotationGroup group)
     if (group != NotationGroup::notes && group != NotationGroup::rests)
         dynamicPicker.showGroup (group == NotationGroup::dynamics ? DynamicPicker::Group::dynamics
                                : group == NotationGroup::flow     ? DynamicPicker::Group::flow
+                               : group == NotationGroup::tempo    ? DynamicPicker::Group::tempo
                                                                   : DynamicPicker::Group::pedal);
 
     // A dynamic, repeat sign or pedal chosen from a group that's hidden goes, and clicks add notes again.

@@ -374,13 +374,14 @@ public:
         std::optional<int> ending;                              // a measure of an ending whose bracket's there
         std::optional<RestSpot> rest;                           // a rest written in, there
         std::optional<std::pair<int, music::Tempo>> tempo;      // the measure of a rit. or a tempo there, and which it is
+        std::optional<std::tuple<Staff, int, double>> fermata;  // the staff, measure and beat of a fermata there
 
         bool isEmpty() const { return ! note.has_value() && ! tie.has_value() && ! dynamic.has_value() && ! hairpin.has_value() && ! slur.has_value() && ! pedal.has_value()
-                                      && ! repeat.has_value() && ! ending.has_value() && ! rest.has_value() && ! tempo.has_value(); }
+                                      && ! repeat.has_value() && ! ending.has_value() && ! rest.has_value() && ! tempo.has_value() && ! fermata.has_value(); }
         bool operator== (const Erasable& other) const
         {
             return note == other.note && tie == other.tie && dynamic == other.dynamic && hairpin == other.hairpin && slur == other.slur && pedal == other.pedal
-                && repeat == other.repeat && ending == other.ending && rest == other.rest && tempo == other.tempo;
+                && repeat == other.repeat && ending == other.ending && rest == other.rest && tempo == other.tempo && fermata == other.fermata;
         }
     };
 
@@ -895,6 +896,33 @@ private:
     */
     void drawTempoMarks (juce::Graphics&) const;
 
+    /** A fermata's place: over what starts at a beat of a measure on a staff */
+    struct FermataPoint
+    {
+        Staff staff;
+        int measure;
+        double beat;
+
+        bool operator== (const FermataPoint&) const = default;
+    };
+
+    bool isFermataChosen() const;
+
+    /** The fermatas, over the treble staff's notes and under the bass staff's, clear of them. */
+    void drawFermatas (juce::Graphics&) const;
+
+    /** Where a fermata's drawn, or would be, over or under what starts at a beat. */
+    juce::Rectangle<float> getFermataBounds (const FermataPoint&) const;
+
+    /** The fermata drawn at a point, if there is one. */
+    std::optional<FermataPoint> findFermataAt (juce::Point<float>) const;
+
+    /** Where a click with the fermata chosen would mark it, or take it out: over the one there,
+        or the note, chord or rest nearest the point across the measure, on the staff nearer it.
+    */
+    std::optional<FermataPoint> getFermataPointAt (juce::Point<float>) const;
+    std::optional<FermataPoint> hoverFermata, pressedFermata;
+
     /** Where a tempo mark's words are, or would be, at a beat of a measure. */
     juce::Rectangle<float> getTempoMarkBounds (int measure, double beat, music::Tempo) const;
 
@@ -1091,6 +1119,7 @@ private:
     std::vector<MeasureLayout> measureLayouts;
     float reachAbove = 0.0f;            // how far the music goes above the treble staff, in staff spaces
     float reachBelow = 0.0f;            // and below the bass staff
+    bool fermatasAbove = false, fermatasBelow = false;     // whether there are fermatas over the treble staff, and under the bass, to make room for
     std::optional<Line> pageLine;       // showing just one line of measures
     bool chordControlsShown = true;     // the chord buttons, and the numerals
 

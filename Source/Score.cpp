@@ -1,5 +1,7 @@
 #include "Score.h"
 
+#include "MeasureContent.h"
+
 #include <algorithm>
 #include <limits>
 
@@ -805,7 +807,98 @@ TempoMap Score::getTempoMap() const
         }
     }
 
+    // Every part waits while what has a fermata lasts. Fermatas that overlap, in one part or
+    // several, hold the music once, for as long as they last between them.
+    std::vector<std::pair<double, double>> held;
+
+    for (int part = 0; part < getNumParts(); ++part)
+        for (int measure = 0; measure < getNumMeasures(); ++measure)
+            for (auto staff : { Staff::treble, Staff::bass })
+                for (int slot = 0; slot < getSlotsPerMeasure(); ++slot)
+                    if (parts[(size_t) part].measures[(size_t) measure].fermatas[(size_t) staff][(size_t) slot])
+                        if (const auto length = getLengthStartingAt (part, staff, measure, toBeats (slot)); length > 0.0)
+                            held.emplace_back ((double) (measure * beatsPerMeasure) + toBeats (slot), (double) (measure * beatsPerMeasure) + toBeats (slot) + length);
+
+    std::sort (held.begin(), held.end());
+    std::vector<std::pair<double, double>> merged;
+
+    for (const auto& span : held)
+    {
+        if (! merged.empty() && span.first <= merged.back().second)
+            merged.back().second = juce::jmax (merged.back().second, span.second);
+        else
+            merged.push_back (span);
+    }
+
+    for (const auto& [from, to] : merged)
+        map.hold (from, to, music::fermataHold);
+
     return map;
+}
+
+//==============================================================================
+bool Score::hasFermata (int part, Staff staff, int measure, double beat) const
+{
+    const auto slot = toSlot (beat);
+
+    if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (measure, getNumMeasures())
+        || ! juce::isPositiveAndBelow (slot, getSlotsPerMeasure()))
+        return false;
+
+    return getMeasure (part, measure).fermatas[(size_t) staff][(size_t) slot] && getLengthStartingAt (part, staff, measure, beat) > 0.0;
+}
+
+void Score::setFermata (int part, Staff staff, int measure, double beat, bool shouldHave)
+{
+    const auto slot = toSlot (beat);
+
+    if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (measure, getNumMeasures())
+        || ! juce::isPositiveAndBelow (slot, getSlotsPerMeasure()))
+        return;
+
+    if (shouldHave && getLengthStartingAt (part, staff, measure, beat) <= 0.0)
+        return;
+
+    auto& flag = getMeasure (part, measure).fermatas[(size_t) staff][(size_t) slot];
+
+    if (flag == shouldHave)
+        return;
+
+    flag = shouldHave;
+    sendSynchronousChangeMessage();
+}
+
+double Score::getLengthStartingAt (int part, Staff staff, int measure, double beat) const
+{
+    if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (measure, getNumMeasures()))
+        return 0.0;
+
+    const auto content = getMeasureContent (*this, part, measure);
+    auto length = 0.0;
+
+    for (const auto* voice : content.getVoices (staff))
+        for (const auto& event : voice->events)
+            if (std::abs (event.onset - beat) < 1.0e-6)
+                length = juce::jmax (length, event.getPlayedBeats());
+
+    return length;
+}
+
+bool Score::hasFermatas (int part, Staff staff, juce::Range<int> measures) const
+{
+    if (! juce::isPositiveAndBelow (part, getNumParts()))
+        return false;
+
+    for (auto measure = juce::jmax (0, measures.getStart()); measure < juce::jmin (measures.getEnd(), getNumMeasures()); ++measure)
+    {
+        const auto& flags = getMeasure (part, measure).fermatas[(size_t) staff];
+
+        for (int slot = 0; slot < getSlotsPerMeasure(); ++slot)
+            if (flags[(size_t) slot] && getLengthStartingAt (part, staff, measure, toBeats (slot)) > 0.0)
+                return true;
+    }
+
+    return false;
 }
 
 //==============================================================================
@@ -880,6 +973,36 @@ void TempoMap::slowFrom (double beat, double beatsPerMeasure)
 
     const auto slowest = beat + std::log (from / slowestBeatsPerMinute) / slowing;
     segments.push_back ({ slowest, getSeconds (slowest), slowestBeatsPerMinute });
+}
+
+void TempoMap::splitAt (double beat)
+{
+    const auto at = std::lower_bound (segments.begin(), segments.end(), beat, [] (const Segment& s, double b) { return s.beat < b; });
+
+    if (at != segments.end() && juce::exactlyEqual (at->beat, beat))
+        return;
+
+    const auto& segment = getSegmentAt (beat);
+    const Segment split { beat, getSeconds (beat), getBeatsPerMinute (beat), segment.slowing };
+    segments.insert (std::lower_bound (segments.begin(), segments.end(), beat, [] (const Segment& s, double b) { return s.beat < b; }), split);
+}
+
+void TempoMap::hold (double from, double to, double factor)
+{
+    if (to <= from || factor <= 0.0 || from < 0.0)
+        return;
+
+    splitAt (from);
+    splitAt (to);
+
+    // Slower by the factor while it lasts, so each beat takes that much longer, and the seconds
+    // each segment starts at worked out again from there.
+    for (auto& segment : segments)
+        if (segment.beat >= from && segment.beat < to)
+            segment.beatsPerMinute /= factor;
+
+    for (size_t i = 1; i < segments.size(); ++i)
+        segments[i].seconds = segments[i - 1].seconds + getSecondsInto (segments[i - 1], segments[i].beat - segments[i - 1].beat);
 }
 
 void TempoMap::append (const TempoMap& other, double beat, double seconds)
@@ -3284,7 +3407,8 @@ namespace
     // 31: a second voice on each staff
     // 32: slurs
     // 33: rit. and a tempo
-    constexpr int formatVersion = 33;
+    // 34: fermatas
+    constexpr int formatVersion = 34;
 
     juce::var notesToJSON (const std::vector<music::KeyboardNote>& notes)
     {
@@ -3828,6 +3952,26 @@ juce::var Score::toJSON (bool withPartIds) const
         if (! pedals.isEmpty())
             measureObject->setProperty ("pedals", pedals);
 
+        // The fermatas: on which staff, and at which 64th
+        juce::Array<juce::var> fermatas;
+
+        for (auto staff : { Staff::treble, Staff::bass })
+        {
+            for (int slot = 0; slot < maxSlotsPerMeasure; ++slot)
+            {
+                if (measure.fermatas[(size_t) staff][(size_t) slot])
+                {
+                    auto* fermataObject = new juce::DynamicObject();
+                    fermataObject->setProperty ("staff", staff == Staff::treble ? "treble" : "bass");
+                    fermataObject->setProperty ("at", slot);
+                    fermatas.add (fermataObject);
+                }
+            }
+        }
+
+        if (! fermatas.isEmpty())
+            measureObject->setProperty ("fermatas", fermatas);
+
         if (measure.chord.has_value())
             measureObject->setProperty ("chord", chordToJSON (*measure.chord));
 
@@ -4044,6 +4188,18 @@ juce::Result Score::loadJSON (const juce::var& json)
 
                     if (slot >= 0 && length > 0 && (type == "crescendo" || type == "decrescendo"))
                         measure.hairpins[(size_t) slot] = HairpinStart { type == "crescendo" ? music::Hairpin::crescendo : music::Hairpin::decrescendo, length };
+                }
+            }
+
+            if (const auto* fermatas = item.getProperty ("fermatas", {}).getArray())
+            {
+                for (const auto& fermata : *fermatas)
+                {
+                    const auto slot = readInt (fermata.getProperty ("at", {}), 0, maxSlotsPerMeasure - 1, -1);
+                    const auto staff = fermata.getProperty ("staff", {}).toString();
+
+                    if (slot >= 0 && (staff == "treble" || staff == "bass"))
+                        measure.fermatas[staff == "treble" ? 0 : 1][(size_t) slot] = true;
                 }
             }
 
