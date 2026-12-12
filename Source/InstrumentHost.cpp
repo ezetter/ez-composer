@@ -28,6 +28,20 @@ namespace
     // pianist's finger stays down until the next key's played, but never longer than half its length.
     constexpr double legatoOverlap = 0.04;
 
+    // How a slur shapes its notes' loudness, as performers do and as performance research models
+    // it (see the README): its last note softer, by slurLastNoteLevel decibels, as the second of
+    // a two-note slur is played; and in a phrase of three notes or more, each note louder the
+    // higher it is, from slurContourSpan / 2 decibels softer at its lowest note to as much louder
+    // at its highest, the span spread over the phrase's range, but over a fifth at least, so
+    // a phrase moving by step doesn't swell as much as one that leaps.
+    constexpr double slurLastNoteLevel = -3.0;
+    constexpr double slurContourSpan = 4.0;
+    constexpr double slurContourRange = 7.0;
+
+    // Velocity as loudness: a velocity's level is 40 log10 (velocity / 127) decibels, the curve
+    // General MIDI gives, so a level change multiplies velocity by 10 ^ (decibels / 40).
+    constexpr double velocityDecibels = 40.0;
+
     // A slur's last note is let go a little early, detached from the next: by this much of its
     // length, but no more than slurEndMaxGap seconds.
     constexpr double slurEndGapProportion = 0.2;
@@ -658,6 +672,103 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
     for (const auto& slur : score.getSlurs (part))
         slurs.push_back ({ slur, score.getMeasureStart (slur.measure) + slur.beat });
 
+    // How each slur shapes its notes' loudness: the notes under it, by where they start, in beats
+    // from the start of the score, and the pitch of each, its top note for a chord, and its
+    // lowest and highest.
+    struct SlurNotes
+    {
+        std::vector<std::pair<double, int>> notes;
+        int lowest = 127, highest = 0;
+    };
+
+    std::vector<SlurNotes> slurNotes;
+    std::map<int, MeasureContent> contents;
+
+    const auto contentOf = [&] (int measure) -> const MeasureContent&
+    {
+        if (const auto found = contents.find (measure); found != contents.end())
+            return found->second;
+
+        return contents.emplace (measure, getMeasureContent (score, part, measure)).first->second;
+    };
+
+    for (const auto& [slur, slurStart] : slurs)
+    {
+        SlurNotes shape;
+        const auto slurEnd = slurStart + slur.length;
+        constexpr auto tolerance = 0.5 / Score::slotsPerBeat;
+
+        for (auto measure = slur.measure; measure < score.getNumMeasures() && score.getMeasureStart (measure) < slurEnd + tolerance; ++measure)
+        {
+            const auto& content = contentOf (measure);
+            const auto* voice = slur.voice == 0 ? &content.staves[(size_t) slur.staff]
+                              : content.secondVoices[(size_t) slur.staff].has_value() ? &*content.secondVoices[(size_t) slur.staff] : nullptr;
+
+            if (voice == nullptr)
+                continue;
+
+            for (const auto& event : voice->events)
+            {
+                const auto at = score.getMeasureStart (measure) + event.onset;
+
+                if (event.isRest() || at < slurStart - tolerance || at > slurEnd + tolerance)
+                    continue;
+
+                auto top = 0;
+
+                for (const auto& tone : event.tones)
+                    top = juce::jmax (top, tone.midi);
+
+                shape.notes.push_back ({ at, top });
+                shape.lowest = juce::jmin (shape.lowest, top);
+                shape.highest = juce::jmax (shape.highest, top);
+            }
+        }
+
+        slurNotes.push_back (std::move (shape));
+    }
+
+    /** How much louder or softer a slur makes a note starting at a beat, in decibels: its last
+        note a little softer, and in a phrase of three notes or more, each louder the nearer it is
+        to the phrase's highest note, rising towards it and falling away from it.
+    */
+    const auto getSlurLevel = [&] (Staff staff, int voice, double beat)
+    {
+        constexpr auto tolerance = 0.5 / Score::slotsPerBeat;
+        std::optional<double> ending;   // as a slur's last note, if it's that, in case another slur starts on it
+
+        for (size_t i = 0; i < slurs.size(); ++i)
+        {
+            const auto& [slur, slurStart] = slurs[i];
+            const auto& shape = slurNotes[i];
+
+            if (slur.staff != staff || slur.voice != voice || shape.notes.size() < 2)
+                continue;
+
+            const auto note = std::find_if (shape.notes.begin(), shape.notes.end(),
+                                            [&] (const auto& n) { return std::abs (n.first - beat) < tolerance; });
+
+            if (note == shape.notes.end())
+                continue;
+
+            auto level = 0.0;
+
+            if (shape.notes.size() > 2)
+            {
+                const auto range = juce::jmax (slurContourRange, (double) (shape.highest - shape.lowest));
+                level += slurContourSpan * ((double) (note->second - shape.lowest) / range - 0.5);
+            }
+
+            // A note one slur ends on and the next starts on begins the next phrase.
+            if (note != shape.notes.end() - 1)
+                return level;
+
+            ending = level + slurLastNoteLevel;
+        }
+
+        return ending.value_or (0.0);
+    };
+
     /** How a slur has a note played: in one, legato, or as its last note, detached a little */
     enum class Slurred { no, legato, last };
 
@@ -753,6 +864,11 @@ std::vector<InstrumentHost::NoteEvent> InstrumentHost::createNoteEvents (const S
 
                 if (event.tenuto)
                     velocity = juce::jmin (music::loudestVelocity, velocity + music::tenutoVelocityBump);
+
+                // Shaped by the slur it's in, as a phrase
+                if (const auto level = getSlurLevel ((Staff) (lane % 2), (int) (lane / 2), start + event.onset);
+                    std::abs (level) > 1.0e-9)
+                    velocity = juce::jlimit (1, music::loudestVelocity, (int) std::lround (velocity * std::pow (10.0, level / velocityDecibels)));
 
                 // A block or rolled chord, the chord's or the alternate staff's, is spread from the
                 // bottom up as it starts; everything else starts together.
