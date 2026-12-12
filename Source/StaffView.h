@@ -954,7 +954,7 @@ private:
 
     /** Where a click with an articulation chosen would mark it, or take it out: on the notes whose
         mark of it is at the point, or the notes nearest the point across the measure, on the staff
-        nearer it, written ones only, not a chord's or a tuplet's.
+        nearer it, written, a chord's or a tuplet's.
     */
     std::optional<ArticulationPoint> getArticulationPointAt (juce::Point<float>) const;
 

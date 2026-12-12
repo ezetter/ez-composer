@@ -268,15 +268,15 @@ As it plays, what has a fermata is held on half as long again: a quarter note la
 
 ### Articulations
 
-After the fermata under **Articulation**, a little apart from it, are three buttons, each showing a notehead with its mark: **tenuto**, a short line; **staccato**, a dot; and **accent**, a wedge. With one chosen, click near a note or chord to mark it there: the notes starting nearest the pointer across the measure, on the staff you're nearer, and of two voices, the one nearer the pointer. A faint mark shows where it'll go before you click. Clicking a note that has it takes it out, and the mark is red under the pointer to show it will; the eraser takes them out too, one mark at a time, leaving the notes. They go on the notes you've written, not on a chord's notes or a tuplet's.
+After the fermata under **Articulation**, a little apart from it, are three buttons, each showing a notehead with its mark: **tenuto**, a short line; **staccato**, a dot; and **accent**, a wedge. With one chosen, click near a note or chord to mark it there: the notes starting nearest the pointer across the measure, on the staff you're nearer, and of two voices, the one nearer the pointer. That can be notes you've written, a chord's notes, on its own staff or the alternate staff, or one of a tuplet's notes. A faint mark shows where it'll go before you click. Clicking a note that has it takes it out, and the mark is red under the pointer to show it will; the eraser takes them out too, one mark at a time, leaving the notes.
 
-The marks go on the side of the notehead away from the stem, as the staccato dot does: the dot nearest the notes, then the tenuto, then the accent, a space further out each. Notes starting together share them, as they share staccato, and a note added to them gets them too.
+The marks go on the side of the notehead away from the stem, as the staccato dot does: the dot nearest the notes, then the tenuto, then the accent, a space further out each. Notes starting together share them, as they share staccato, and a note added to them gets them too. A tuplet's notes each have their own, so a triplet can have an accent on its first note only; taking the staccato off one note of a tuplet that's staccato all through leaves it on the others. A chord's notes have theirs by when they start in the measure, so an arpeggio can have an accent on its first note, and they stay as the chord's settings change, going only when the measure's chord is taken out.
 
 - **Tenuto** holds the note on 15% longer than it's written, all of it if it's tied, and plays it a little louder, by 6 in velocity. With staccato too, it's let go early, as staccato.
 - **Staccato** is the same as the staccato under **Notes** (see [Notes](#notes)): the dot, and the note played for half its length. The difference is that it goes on notes already there; the one under **Notes** makes the notes you add staccato, as before.
 - **Accent** plays the note a dynamic louder than the dynamic in force, so under mf it's played as f, and under a crescendo, as much louder; never louder than fff.
 
-Tenutos and accents go with a note when it's dragged or its pitch is changed, and with notes copied, cut and pasted. They're saved with the score, and undone like any other change; scores saved before there were articulations open without them.
+Tenutos and accents go with a note when it's dragged or its pitch is changed, and with notes and tuplets copied, cut and pasted. They're saved with the score, and undone like any other change; scores saved before there were articulations open without them.
 
 ### Rit. and a tempo
 

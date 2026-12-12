@@ -1418,7 +1418,7 @@ Passage Score::getPassage (int part, const std::vector<WrittenItem>& items) cons
             {
                 const auto& tuplet = *measure.tuplets[s][(size_t) slot];
                 length = tuplet.getLength();
-                passage.tuplets.push_back ({ item->staff, at, tuplet.noteLength, tuplet.pitches, tuplet.staccato, item->voice });
+                passage.tuplets.push_back ({ item->staff, at, tuplet.noteLength, tuplet.pitches, tuplet.staccato, item->voice, tuplet.articulations });
                 break;
             }
         }
@@ -1626,7 +1626,7 @@ std::vector<WrittenItem> Score::writePassage (int part, const Passage& passage, 
     for (const auto& tuplet : passage.tuplets)
     {
         const auto [m, slot] = locate (start + tuplet.start);
-        const Measure::TupletNotes notes { tuplet.noteLength, tuplet.pitches, tuplet.staccato };
+        const Measure::TupletNotes notes { tuplet.noteLength, tuplet.pitches, tuplet.staccato, tuplet.articulations };
 
         if (slot + notes.getLength() > getSlotsPerMeasure (m) || chordUsesStaff (part, m, tuplet.staff))
             continue;
@@ -1728,43 +1728,110 @@ bool Score::isStaccato (int part, Staff staff, int measure, double beat, int voi
     return juce::isPositiveAndBelow (slot, maxSlotsPerMeasure) && getMeasure (part, measure).staccato[getLane (staff, voice)][(size_t) slot];
 }
 
-bool Score::hasArticulation (int part, Staff staff, int measure, double beat, int voice, music::Articulation articulation) const
-{
-    const auto slot = toSlot (beat);
-
-    if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (measure, getNumMeasures())
-        || ! juce::isPositiveAndBelow (slot, getSlotsPerMeasure (measure)))
-        return false;
-
-    if (articulation == music::Articulation::staccato)
-        return isStaccato (part, staff, measure, beat, voice);
-
-    const auto bit = articulation == music::Articulation::tenuto ? tenutoBit : accentBit;
-    return (getMeasure (part, measure).articulations[getLane (staff, voice)][(size_t) slot] & bit) != 0;
-}
-
-bool Score::setArticulation (int part, Staff staff, int measure, double beat, int voice, music::Articulation articulation, bool shouldHave)
+std::optional<Score::ArticulationBits> Score::findArticulationBits (int part, Staff staff, int measure, double beat, int voice)
 {
     const auto slot = toSlot (beat);
 
     if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (measure, getNumMeasures())
         || ! juce::isPositiveAndBelow (slot, getSlotsPerMeasure (measure)) || ! juce::isPositiveAndBelow (voice, numVoices))
+        return {};
+
+    auto& target = getMeasure (part, measure);
+
+    // A chord's notes, by when they start
+    if (chordUsesStaff (part, measure, staff))
+    {
+        ArticulationBits found;
+        found.bits = &target.chordArticulations[(size_t) staff][(size_t) slot];
+        found.isChord = true;
+        return found;
+    }
+
+    // A tuplet's note, wherever across the tuplet it starts
+    const auto lane = getLane (staff, voice);
+
+    for (int start = 0; start <= slot && start < maxSlotsPerMeasure; ++start)
+    {
+        if (auto& tuplet = target.tuplets[lane][(size_t) start])
+        {
+            const auto numNotes = (int) tuplet->pitches.size();
+
+            for (int i = 0; i < numNotes; ++i)
+            {
+                if (std::abs ((double) start + (double) i * tuplet->getLength() / numNotes - beat * slotsPerBeat) < 0.01)
+                {
+                    ArticulationBits found;
+                    found.tupletBits = &tuplet->articulations;
+                    found.tupletIndex = i;
+                    found.tupletNotes = numNotes;
+                    found.tupletStaccato = &tuplet->staccato;
+                    return found;
+                }
+            }
+        }
+    }
+
+    if (target.notes[lane][(size_t) slot].empty())
+        return {};
+
+    ArticulationBits found;
+    found.bits = &target.articulations[lane][(size_t) slot];
+    return found;
+}
+
+bool Score::hasArticulation (int part, Staff staff, int measure, double beat, int voice, music::Articulation articulation) const
+{
+    // Found as setting it would find it, changing nothing
+    const auto found = const_cast<Score&> (*this).findArticulationBits (part, staff, measure, beat, voice);
+
+    if (! found.has_value())
         return false;
 
     if (articulation == music::Articulation::staccato)
-        return setStaccato (part, staff, measure, beat, shouldHave, voice);
+        return found->keepsStaccato() ? ((found->get() & staccatoBit) != 0 || (found->tupletStaccato != nullptr && *found->tupletStaccato))
+                                      : isStaccato (part, staff, measure, beat, voice);
 
-    auto& target = getMeasure (part, measure);
-    const auto lane = getLane (staff, voice);
-    const auto bit = articulation == music::Articulation::tenuto ? tenutoBit : accentBit;
-    auto& bits = target.articulations[lane][(size_t) slot];
+    return (found->get() & (articulation == music::Articulation::tenuto ? tenutoBit : accentBit)) != 0;
+}
 
-    if (target.notes[lane][(size_t) slot].empty() || ((bits & bit) != 0) == shouldHave)
+bool Score::setArticulation (int part, Staff staff, int measure, double beat, int voice, music::Articulation articulation, bool shouldHave)
+{
+    if (hasArticulation (part, staff, measure, beat, voice, articulation) == shouldHave)
         return false;
 
-    bits = (juce::uint8) (shouldHave ? bits | bit : bits & ~bit);
+    const auto found = findArticulationBits (part, staff, measure, beat, voice);
+
+    if (! found.has_value())
+        return false;
+
+    if (articulation == music::Articulation::staccato && ! found->keepsStaccato())
+        return setStaccato (part, staff, measure, beat, shouldHave, voice);
+
+    // A tuplet staccato all through that loses it on one note keeps it on the others, each on its own.
+    if (articulation == music::Articulation::staccato && ! shouldHave && found->tupletStaccato != nullptr && *found->tupletStaccato)
+    {
+        *found->tupletStaccato = false;
+        found->tupletBits->resize ((size_t) found->tupletNotes);
+
+        for (auto& bits : *found->tupletBits)
+            bits |= staccatoBit;
+    }
+
+    const auto bit = articulation == music::Articulation::tenuto ? tenutoBit : articulation == music::Articulation::accent ? accentBit : staccatoBit;
+    found->set ((juce::uint8) (shouldHave ? found->get() | bit : found->get() & ~bit));
     sendSynchronousChangeMessage();
     return true;
+}
+
+juce::uint8 Score::getChordArticulations (int part, Staff staff, int measure, double beat) const
+{
+    const auto slot = toSlot (beat);
+
+    if (! juce::isPositiveAndBelow (part, getNumParts()) || ! juce::isPositiveAndBelow (measure, getNumMeasures())
+        || ! juce::isPositiveAndBelow (slot, maxSlotsPerMeasure))
+        return 0;
+
+    return getMeasure (part, measure).chordArticulations[(size_t) staff][(size_t) slot];
 }
 
 std::vector<music::Articulation> Score::getMovingArticulations (int part, const Note& note) const
@@ -1907,7 +1974,14 @@ bool Score::addTuplet (const Tuplet& tuplet)
 
     auto& measure = getMeasure (tuplet.part, tuplet.measure);
     const auto staff = getLane (tuplet.staff, tuplet.voice);
-    const Measure::TupletNotes written { noteLength, tuplet.pitches, tuplet.staccato };
+    auto articulations = tuplet.articulations;
+
+    if (std::all_of (articulations.begin(), articulations.end(), [] (auto bits) { return bits == 0; }))
+        articulations.clear();
+    else
+        articulations.resize (tuplet.pitches.size());
+
+    const Measure::TupletNotes written { noteLength, tuplet.pitches, tuplet.staccato, articulations };
 
     if (measure.tuplets[staff][(size_t) slot] == written)
         return false;
@@ -1943,7 +2017,7 @@ std::vector<Tuplet> Score::getTuplets (int part, Staff staff, int measure, int v
     for (int slot = 0; slot < getSlotsPerMeasure (measure); ++slot)
         if (const auto& written = target.tuplets[getLane (staff, voice)][(size_t) slot];
             written.has_value() && slot + written->getLength() <= getSlotsPerMeasure (measure))
-            found.push_back ({ staff, measure, toBeats (slot), part, toBeats (written->noteLength), written->pitches, written->staccato, voice });
+            found.push_back ({ staff, measure, toBeats (slot), part, toBeats (written->noteLength), written->pitches, written->staccato, voice, written->articulations });
 
     return found;
 }
@@ -3483,6 +3557,10 @@ void Score::copyChords (int fromPart, int toPart)
 
 void Score::tidyMeasureChords (Measure& measure, int measureIndex, int reshuffleIndex)
 {
+    // Without a chord, its notes' articulations go.
+    if (! measure.hasChordNotes())
+        measure.chordArticulations = {};
+
     // A chord lasting half, a third or a quarter of the measure has others after it, each on
     // its own staff, and a later one has a first, with rests if it has nothing else.
     if (! measure.chord.has_value())
@@ -3620,7 +3698,8 @@ namespace
     // 34: fermatas
     // 35: changes of time signature
     // 36: tenutos and accents
-    constexpr int formatVersion = 36;
+    // 37: articulations on chords' and tuplets' notes
+    constexpr int formatVersion = 37;
 
     juce::var notesToJSON (const std::vector<music::KeyboardNote>& notes)
     {
@@ -4098,6 +4177,17 @@ juce::var Score::toJSON (bool withPartIds) const
                     if (tuplet->staccato)
                         tupletObject->setProperty ("staccato", true);
 
+                    // Each note's tenuto, accent and staccato, if any has one
+                    if (std::any_of (tuplet->articulations.begin(), tuplet->articulations.end(), [] (auto bits) { return bits != 0; }))
+                    {
+                        juce::Array<juce::var> noteArticulations;
+
+                        for (auto bits : tuplet->articulations)
+                            noteArticulations.add ((int) bits);
+
+                        tupletObject->setProperty ("articulations", noteArticulations);
+                    }
+
                     tuplets.add (tupletObject);
                 }
             }
@@ -4205,6 +4295,17 @@ juce::var Score::toJSON (bool withPartIds) const
 
         if (! fermatas.isEmpty())
             measureObject->setProperty ("fermatas", fermatas);
+
+        // The chord's notes' tenutos, accents and staccato, as [staff, 64th, bits], if there are any
+        juce::Array<juce::var> chordArticulations;
+
+        for (auto staff : { Staff::treble, Staff::bass })
+            for (int slot = 0; slot < maxSlotsPerMeasure; ++slot)
+                if (const auto bits = measure.chordArticulations[(size_t) staff][(size_t) slot]; bits != 0)
+                    chordArticulations.add (juce::Array<juce::var> { staff == Staff::treble ? "treble" : "bass", slot, (int) bits });
+
+        if (! chordArticulations.isEmpty())
+            measureObject->setProperty ("chordArticulations", chordArticulations);
 
         if (measure.chord.has_value())
             measureObject->setProperty ("chord", chordToJSON (*measure.chord));
@@ -4356,7 +4457,7 @@ juce::Result Score::loadJSON (const juce::var& json)
                             || slot + Tuplet::getNormalCount (pitches->size()) * noteLength > maxSlotsPerMeasure)
                             continue;
 
-                        Measure::TupletNotes written { noteLength, {}, (bool) t.getProperty ("staccato", false) };
+                        Measure::TupletNotes written { noteLength, {}, (bool) t.getProperty ("staccato", false), {} };
                         auto valid = true;
 
                         written.pitches.resize ((size_t) pitches->size());
@@ -4370,6 +4471,11 @@ juce::Result Score::loadJSON (const juce::var& json)
 
                         if (! valid)
                             continue;
+
+                        // Each note's articulations, in scores from version 37
+                        if (const auto* articulations = t.getProperty ("articulations", {}).getArray(); articulations != nullptr && articulations->size() == pitches->size())
+                            for (const auto& bits : *articulations)
+                                written.articulations.push_back ((juce::uint8) readInt (bits, 0, tenutoBit | accentBit | staccatoBit, 0));
 
                         measure.removeTuplets (staff, slot, slot + written.getLength(), voice);
                         measure.tuplets[lane][(size_t) slot] = written;
@@ -4429,6 +4535,19 @@ juce::Result Score::loadJSON (const juce::var& json)
 
                     if (slot >= 0 && length > 0 && (type == "crescendo" || type == "decrescendo"))
                         measure.hairpins[(size_t) slot] = HairpinStart { type == "crescendo" ? music::Hairpin::crescendo : music::Hairpin::decrescendo, length };
+                }
+            }
+
+            // The chord's notes' articulations, in scores from version 37
+            if (const auto* chordArticulations = item.getProperty ("chordArticulations", {}).getArray())
+            {
+                for (const auto& entry : *chordArticulations)
+                {
+                    const auto staff = entry[0].toString();
+                    const auto slot = readInt (entry[1], 0, maxSlotsPerMeasure - 1, -1);
+
+                    if (slot >= 0 && (staff == "treble" || staff == "bass"))
+                        measure.chordArticulations[staff == "treble" ? 0 : 1][(size_t) slot] = (juce::uint8) readInt (entry[2], 0, tenutoBit | accentBit | staccatoBit, 0);
                 }
             }
 

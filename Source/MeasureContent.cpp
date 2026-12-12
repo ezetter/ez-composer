@@ -398,7 +398,11 @@ namespace
             {
                 for (int i = 0; i < tuplet->getNumNotes(); ++i)
                 {
-                    StaffEvent event { tuplet->getNoteOnset (i), getDurationForBeats (tuplet->noteLength), {}, false, false, tuplet->staccato };
+                    const auto bits = tuplet->getArticulations (i);
+                    StaffEvent event { tuplet->getNoteOnset (i), getDurationForBeats (tuplet->noteLength), {}, false, false,
+                                       tuplet->staccato || (bits & Score::staccatoBit) != 0 };
+                    event.tenuto = (bits & Score::tenutoBit) != 0;
+                    event.accent = (bits & Score::accentBit) != 0;
                     event.tones.push_back (makeTone (tuplet->pitches[(size_t) i], keyAlterations));
                     event.tupletStart = tuplet->beat;
                     event.tupletNotes = tuplet->getNumNotes();
@@ -709,6 +713,24 @@ MeasureContent getMeasureContent (const Score& score, int part, int measure)
                  && isAlternateTiedOver (score, part, measure, lastIndex, *last))
         {
             tieOver (content.staves[(size_t) music::getOtherStaff (last->style.staff)], beatsPerMeasure);
+        }
+
+        // The chord's notes' articulations, by when they start
+        for (auto staff : { Staff::treble, Staff::bass })
+        {
+            if (! filled[(size_t) staff])
+                continue;
+
+            for (auto& event : content.staves[(size_t) staff].events)
+            {
+                if (event.isRest())
+                    continue;
+
+                const auto bits = score.getChordArticulations (part, staff, measure, event.onset);
+                event.staccato = event.staccato || (bits & Score::staccatoBit) != 0;
+                event.tenuto = (bits & Score::tenutoBit) != 0;
+                event.accent = (bits & Score::accentBit) != 0;
+            }
         }
 
         // Held on from the measure before, a rolled chord isn't rolled again.

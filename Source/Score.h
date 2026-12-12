@@ -70,8 +70,12 @@ struct Tuplet
     std::vector<music::Pitch> pitches;  // one for each of its notes, from 2 to 10
     bool staccato = false;
     int voice = 0;          // which of its staff's voices it's in
+    std::vector<juce::uint8> articulations;     // each note's tenuto, accent and staccato, as Score::tenutoBit and the others, or none
 
     int getNumNotes() const noexcept { return (int) pitches.size(); }
+
+    /** One of its notes' tenuto, accent and staccato bits */
+    juce::uint8 getArticulations (int index) const noexcept { return juce::isPositiveAndBelow (index, (int) articulations.size()) ? articulations[(size_t) index] : 0; }
 
     /** How long it lasts, in beats: as long as its normal count of its notes */
     double getLength() const noexcept { return getNormalCount (getNumNotes()) * noteLength; }
@@ -140,6 +144,7 @@ struct Passage
         std::vector<music::Pitch> pitches;
         bool staccato = false;
         int voice = 0;
+        std::vector<juce::uint8> articulations;     // each note's
     };
 
     /** A slur over the passage's notes, from where its first note starts to where its last does */
@@ -765,7 +770,9 @@ public:
     bool setStaccato (int part, Staff, int measure, double beat, bool, int voice = 0);
 
     /** Whether the notes starting at a point have an articulation: tenuto, staccato or an accent.
-        The notes starting together share them, as they do staccato, which is the same as isStaccato().
+        The notes starting together share them, as they do staccato, which for written notes is
+        the same as isStaccato(). A tuplet's notes each have their own, and so do the notes a
+        chord puts on a staff, by when they start.
     */
     bool hasArticulation (int part, Staff, int measure, double beat, int voice, music::Articulation) const;
 
@@ -782,8 +789,13 @@ public:
     /** Puts articulations on the notes starting where a note does. */
     void addArticulations (int part, const Note&, const std::vector<music::Articulation>&);
 
-    /** The bits of Measure::articulations */
-    static constexpr juce::uint8 tenutoBit = 1, accentBit = 2;
+    /** The bits of Measure::articulations, and of tuplets' and chords' notes, which have staccato
+        among them too
+    */
+    static constexpr juce::uint8 tenutoBit = 1, accentBit = 2, staccatoBit = 4;
+
+    /** The articulation bits of the notes a chord puts on a staff, starting at a beat */
+    juce::uint8 getChordArticulations (int part, Staff, int measure, double beat) const;
 
     /** The longest note that's no longer than asked, and fits in the room there is, both in
         64th notes: a whole, dotted half, half, dotted quarter, quarter, dotted eighth, eighth, 16th,
@@ -1278,6 +1290,7 @@ private:
         std::array<std::array<std::vector<music::Pitch>, maxSlotsPerMeasure>, numLanes> ties;
         std::array<std::array<bool, maxSlotsPerMeasure>, numLanes> staccato {};
         std::array<std::array<juce::uint8, maxSlotsPerMeasure>, numLanes> articulations {};     // tenutoBit and accentBit, for the notes starting there
+        std::array<std::array<juce::uint8, maxSlotsPerMeasure>, 2> chordArticulations {};      // by staff, for the notes the chord puts there, starting at each 64th
         std::array<std::array<int, maxSlotsPerMeasure>, numLanes> rests {};      // how many 64ths a rest written there lasts, or 0
         std::array<std::optional<music::Dynamic>, maxSlotsPerMeasure> dynamics;      // by 64th note, for both staves
         std::array<std::optional<HairpinStart>, maxSlotsPerMeasure> hairpins;      // starting at each 64th
@@ -1312,6 +1325,7 @@ private:
             secondChord.reset();
             thirdChord.reset();
             fourthChord.reset();
+            chordArticulations = {};
         }
 
         /** A tuplet, where it starts: its notes' length in 64ths, their pitches and whether they're staccato */
@@ -1320,6 +1334,7 @@ private:
             int noteLength = 4;
             std::vector<music::Pitch> pitches;
             bool staccato = false;
+            std::vector<juce::uint8> articulations;     // each note's, or none
 
             /** How many 64ths it lasts */
             int getLength() const noexcept { return Tuplet::getNormalCount ((int) pitches.size()) * noteLength; }
@@ -1499,6 +1514,39 @@ private:
         the opening time signature.
     */
     void tidyTimeSignatures();
+
+    /** Where the articulation bits are kept for the notes starting at a point, and whether
+        staccato is among them, rather than kept as written notes' is, or nothing if no notes
+        start there.
+    */
+    struct ArticulationBits
+    {
+        juce::uint8* bits = nullptr;                        // a written note's or a chord's
+        std::vector<juce::uint8>* tupletBits = nullptr;     // or a tuplet's notes', with which this is
+        int tupletIndex = 0, tupletNotes = 0;
+        bool* tupletStaccato = nullptr;                     // and whether it's staccato all through
+
+        bool keepsStaccato() const noexcept { return tupletBits != nullptr || tupletStaccato != nullptr || isChord; }
+        bool isChord = false;
+
+        juce::uint8 get() const noexcept
+        {
+            return bits != nullptr ? *bits
+                 : juce::isPositiveAndBelow (tupletIndex, (int) tupletBits->size()) ? (*tupletBits)[(size_t) tupletIndex] : (juce::uint8) 0;
+        }
+
+        void set (juce::uint8 value) const
+        {
+            if (bits != nullptr)
+                *bits = value;
+            else
+            {
+                tupletBits->resize ((size_t) tupletNotes);
+                (*tupletBits)[(size_t) tupletIndex] = value;
+            }
+        }
+    };
+    std::optional<ArticulationBits> findArticulationBits (int part, Staff, int measure, double beat, int voice);
 
     /** Marks every measure with its time signature, as a change, so each keeps it as measures
         move, come and go; tidyTimeSignatures() takes the ones that change nothing out again.

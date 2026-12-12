@@ -3485,8 +3485,7 @@ void StaffView::drawVoice (juce::Graphics& g, int measure, Staff staff, const St
         drawTupletMark (g, staff, tuplet);
 
     for (size_t i = 0; i < notes.size(); ++i)
-        if (content.source == StaffContent::Source::notes && ! noteEvents[i]->tupletStart.has_value())
-            drawArticulations (g, staff, measure, content.voice, notes[i], *noteEvents[i]);
+        drawArticulations (g, staff, measure, content.voice, notes[i], *noteEvents[i]);
 }
 
 void StaffView::drawArticulations (juce::Graphics& g, Staff staff, int measure, int voice, const NoteLayout& note, const StaffEvent& event) const
@@ -3572,12 +3571,9 @@ std::optional<StaffView::ArticulationPoint> StaffView::getArticulationPointAt (j
 
     for (const auto* content : measureLayouts[(size_t) measure].content.getVoices (staff))
     {
-        if (content->source != StaffContent::Source::notes)
-            continue;
-
         for (const auto& event : content->events)
         {
-            if (event.isRest() || event.tupletStart.has_value() || event.onset >= score.getBeatsPerMeasure (measure))
+            if (event.isRest() || event.onset >= score.getBeatsPerMeasure (measure))
                 continue;
 
             auto middle = 0.0f;
